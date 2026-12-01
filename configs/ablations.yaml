@@ -1,0 +1,68 @@
+# Ablation plan. Each experiment = configs/ablation_base.yaml + the dotted-key overrides listed here.
+# One factor changes per group. Experiments are trained once and shared between groups (see src/plan.py).
+# Run order when --ablation all is used: priority below. A1 and A2 are the core fusion study.
+
+priority: [A1, A2, A3, A4]
+
+# Selection budgets, used only by the select_best rule (src/evaluate.py). Same numbers as the brief.
+budgets:
+  params_m: 25
+  cpu_latency_ms: 100
+
+experiments:
+  # --- A1 modality -----------------------------------------------------------------------------
+  a0_image_only:
+    model.modality: image
+  a1_text_only:
+    model.modality: text
+  a1_image_text_crop_only:
+    model.modality: both
+    model.fusion: concat
+    text.mode: crop_only
+  a1_image_text_full:               # the default fused model; control for A2, A3 and A4
+    model.modality: both
+    model.fusion: concat
+    text.mode: full
+  # --- A2 fusion strategy (image + full text) --------------------------------------------------
+  a2_late:
+    model.modality: both
+    model.fusion: late
+  a2_cross_attention:
+    model.modality: both
+    model.fusion: cross_attention
+  # --- A3 loss (image + full text, concat) -----------------------------------------------------
+  a3_focal:
+    model.modality: both
+    model.fusion: concat
+    text.mode: full
+    loss.name: focal
+  a3_ce_label_smoothing:
+    model.modality: both
+    model.fusion: concat
+    text.mode: full
+    loss.name: ce_label_smoothing
+  # --- A4 backbone (image + full text, concat) -------------------------------------------------
+  a4_mobilenet_v3_small:
+    model.modality: both
+    model.fusion: concat
+    text.mode: full
+    model.name: mobilenet_v3_small
+  a4_resnet18:
+    model.modality: both
+    model.fusion: concat
+    text.mode: full
+    model.name: resnet18
+
+groups:
+  A1:
+    control: a0_image_only
+    experiments: [a0_image_only, a1_text_only, a1_image_text_crop_only, a1_image_text_full]
+  A2:
+    control: a1_image_text_full
+    experiments: [a1_image_text_full, a2_late, a2_cross_attention]
+  A3:
+    control: a1_image_text_full
+    experiments: [a1_image_text_full, a3_focal, a3_ce_label_smoothing]
+  A4:
+    control: a1_image_text_full
+    experiments: [a1_image_text_full, a4_mobilenet_v3_small, a4_resnet18]

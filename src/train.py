@@ -1,9 +1,9 @@
-"""Training loop for the image-only baseline.
+"""Training loop (Phase 1 baseline and Phase 2 multimodal models).
 
 Rules enforced here:
   * Model selection and early stopping use ID-VALIDATION macro F1 only.
-  * This file never imports anything that loads PlantDoc, so training cannot see the shifted set.
-Usage:  python -m src.train --config configs/baseline.yaml --seed 42 [--smoke] [--no-pretrained]
+  * This file never imports shifted.py (PlantDoc). tests/test_isolation.py checks this in a fresh process.
+Usage:  python -m src.train --config configs/baseline.yaml [--seeds 42] [--smoke] [--no-pretrained]
 """
 import argparse
 import copy
@@ -16,18 +16,22 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .data import make_loaders, prepare_data
-from .evaluate import macro_f1
-from .model import build_model, count_parameters
+from .metrics import macro_f1
+from .model import build_model, count_parameters, forward_batch
 from .utils import (apply_smoke_overrides, config_hash, get_device, load_config, run_dir, save_json, set_seed)
 
 
 # ----------------------------------------------------------------------------------------------
 # Loss factory (selectable by name so a loss ablation is a config change)
 # ----------------------------------------------------------------------------------------------
+# WHY all three losses share the SAME class weights: a loss ablation must change one thing. Phase 1 had weights only
+# in ce_weighted, so comparing it with focal would have changed the weighting AND the loss. Now the only difference
+# between the three variants is the loss shape.
 class FocalLoss(nn.Module):
-    """Focal loss: cross-entropy scaled by (1 - p_true)^gamma, so easy examples contribute little.
+    """Weighted focal loss: cross-entropy scaled by (1 - p_true)^gamma, so easy examples contribute little.
 
-    gamma=0 is plain cross-entropy. Optional per-class `weight` works like in nn.CrossEntropyLoss.
+    gamma=0 reduces to weighted cross-entropy. The sum is divided by the sum of the sample weights, the same
+    normalisation nn.CrossEntropyLoss uses with `weight`, so the loss scale matches the other two options.
     """
     def __init__(self, gamma: float = 2.0, weight=None):
         super().__init__()
@@ -35,29 +39,31 @@ class FocalLoss(nn.Module):
 
     def forward(self, logits, target):
         logp = F.log_softmax(logits, dim=1)
-        logp_t = logp.gather(1, target[:, None])[:, 0]           # log-prob of the true class
+        logp_t = logp.gather(1, target[:, None])[:, 0]           # log-probability of the true class
         loss = -((1 - logp_t.exp()) ** self.gamma) * logp_t
-        if self.weight is not None:
-            loss = loss * self.weight[target]
-        return loss.mean()
+        if self.weight is None:
+            return loss.mean()
+        w = self.weight[target]
+        return (loss * w).sum() / w.sum().clamp(min=1e-12)
 
 
 def inverse_frequency_weights(class_counts: np.ndarray) -> torch.Tensor:
     """w_c = N / (C * n_c): rare classes weigh more, so the loss is not dominated by the big classes.
     A class with 0 training images gets weight 0 (it cannot be learned anyway)."""
-    counts = class_counts.astype(float)
+    counts = np.asarray(class_counts, dtype=float)
     w = np.where(counts > 0, counts.sum() / (len(counts) * np.maximum(counts, 1)), 0.0)
     return torch.tensor(w, dtype=torch.float32)
 
 
 def build_loss(cfg, class_counts, device) -> nn.Module:
     name = cfg["loss"]["name"]
+    w = inverse_frequency_weights(class_counts).to(device)
     if name == "ce_weighted":
-        return nn.CrossEntropyLoss(weight=inverse_frequency_weights(class_counts).to(device))
+        return nn.CrossEntropyLoss(weight=w)
     if name == "focal":
-        return FocalLoss(cfg["loss"]["focal_gamma"])
+        return FocalLoss(cfg["loss"]["focal_gamma"], weight=w)
     if name == "ce_label_smoothing":
-        return nn.CrossEntropyLoss(label_smoothing=cfg["loss"]["label_smoothing"])
+        return nn.CrossEntropyLoss(weight=w, label_smoothing=cfg["loss"]["label_smoothing"])
     raise ValueError(f"Unknown loss {name!r}; choose ce_weighted | focal | ce_label_smoothing")
 
 
@@ -77,11 +83,11 @@ def train_one_epoch(model, loader, criterion, optimizer, scaler, device, use_amp
     model.train()
     total, n = 0.0, 0
     for batch in loader:
-        x, y = batch["image"].to(device, non_blocking=True), batch["label"].to(device, non_blocking=True)
+        y = batch["label"].to(device, non_blocking=True)
         optimizer.zero_grad(set_to_none=True)
         # AMP: forward in float16 where safe (faster, less memory on free GPUs); GradScaler avoids fp16 underflow
         with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
-            logits, _ = model(x)
+            logits, _ = forward_batch(model, batch, device)
             loss = criterion(logits.float(), y)
         scaler.scale(loss).backward()
         scaler.step(optimizer)
@@ -97,8 +103,8 @@ def validate(model, loader, criterion, device) -> tuple:
     model.eval()
     losses, ys, ps = 0.0, [], []
     for batch in loader:
-        x, y = batch["image"].to(device), batch["label"].to(device)
-        logits, _ = model(x)
+        y = batch["label"].to(device)
+        logits, _ = forward_batch(model, batch, device)
         losses += criterion(logits.float(), y).item() * len(y)
         ys.append(y.cpu())
         ps.append(logits.argmax(1).cpu())
@@ -125,7 +131,9 @@ def train_one_seed(cfg: dict, seed: int, bundle=None) -> dict:
     optimizer = torch.optim.AdamW(model.parameters(), lr=t["lr"], weight_decay=t["weight_decay"])
     scheduler = build_scheduler(optimizer, cfg)
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
-    print(f"[seed {seed}] device={device} amp={use_amp} params={count_parameters(model)['total']/1e6:.2f}M "
+    params = count_parameters(model)
+    print(f"[seed {seed}] {cfg['experiment_name']} device={device} amp={use_amp} "
+          f"modality={cfg['model'].get('modality', 'image')} params={params['total'] / 1e6:.2f}M "
           f"train/val={len(loaders['train'].dataset)}/{len(loaders['val'].dataset)}")
 
     best_f1, best_epoch, bad, curve = -1.0, -1, 0, []
@@ -136,7 +144,8 @@ def train_one_seed(cfg: dict, seed: int, bundle=None) -> dict:
         scheduler.step()
         curve.append(dict(epoch=epoch, train_loss=tr_loss, val_loss=val_loss, val_macro_f1=val_f1,
                           lr=optimizer.param_groups[0]["lr"], seconds=time.time() - t0))
-        print(f"  epoch {epoch:02d} train_loss {tr_loss:.4f} val_loss {val_loss:.4f} val_macro_F1 {val_f1:.4f}")
+        print(f"  epoch {epoch:02d} train_loss {tr_loss:.4f} val_loss {val_loss:.4f} val_macro_F1 {val_f1:.4f} "
+              f"({curve[-1]['seconds']:.0f}s)")
         if val_f1 > best_f1:                                   # checkpoint selection on ID-val macro F1 ONLY
             best_f1, best_epoch, bad = val_f1, epoch, 0
             torch.save({"model_state": copy.deepcopy(model.state_dict()), "class_names": bundle.class_names,
@@ -151,6 +160,7 @@ def train_one_seed(cfg: dict, seed: int, bundle=None) -> dict:
     pd.DataFrame(curve).to_csv(out / "training_curve.csv", index=False)
 
     summary = {"seed": seed, "experiment": cfg["experiment_name"], "config_hash": config_hash(cfg),
+               "modality": cfg["model"].get("modality", "image"), "fusion": cfg["model"].get("fusion", "concat"),
                "best_epoch": best_epoch, "best_val_macro_f1": best_f1, "epochs_run": len(curve),
                "train_seconds": float(sum(c["seconds"] for c in curve)), "smoke": cfg["smoke"]["enabled"]}
     save_json(summary, out / "train_summary.json")
@@ -158,7 +168,7 @@ def train_one_seed(cfg: dict, seed: int, bundle=None) -> dict:
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Train the image-only baseline.")
+    ap = argparse.ArgumentParser(description="Train a model from a config.")
     ap.add_argument("--config", default="configs/baseline.yaml")
     ap.add_argument("--seeds", type=int, nargs="*", help="override config seeds")
     ap.add_argument("--smoke", action="store_true", help="tiny CPU pipeline check (writes to results/smoke)")

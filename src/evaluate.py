@@ -1,39 +1,34 @@
-"""Metrics, calibration, plots, and the (guarded) evaluation on the shifted PlantDoc test set.
+"""Evaluation: ID-test metrics per run, group tables (mean +/- std over seeds), sanity warnings, and the one-time
+shifted (PlantDoc) scoring command.
 
-Shifted-set discipline: the ONLY code path that loads PlantDoc images is `evaluate_shifted`, which
-  * takes a checkpoint FILE that train.py already selected on ID-validation macro F1 (so it cannot be called
-    with a model that is mid-training or chosen by looking at PlantDoc),
-  * appends a line to results/shifted_access_log.csv on every call, for transparency.
-train.py does not import this function.
+Shifted-set discipline: PlantDoc is scored only through shifted.py. shifted.py is imported LAZILY inside the
+functions that need it, so importing this module (as run_ablation.py does) never loads PlantDoc code.
 """
 import argparse
 import copy
-import datetime as dt
-import json
-import time
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import torch
-from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, precision_recall_fscore_support
 
-from .data import build_shifted_test, make_loaders, prepare_data
-from .model import build_model, count_parameters, measure_latency_all
-from .utils import (apply_smoke_overrides, config_hash, get_device, load_config, load_json,
-                    results_dir, run_dir, save_json, set_seed)
+from .data import make_loaders, prepare_data
+from .metrics import classification_metrics, expected_calibration_error, resolve_high_cost
+from .model import build_model, count_parameters, forward_batch, measure_latency_all
+from .plots import bar_with_errors, plot_confusion_matrix, plot_reliability_diagram
+from .utils import (config_hash, get_device, load_config, load_json, merge_into_json, results_dir, run_dir,
+                    runs_root, set_seed, apply_smoke_overrides)
 
 
 # ----------------------------------------------------------------------------------------------
-# Prediction
+# Prediction and per-test-set reporting
 # ----------------------------------------------------------------------------------------------
 @torch.no_grad()
 def predict(model, loader, device) -> dict:
-    """Run the model over a loader. Returns softmax probabilities, labels and predictions as numpy arrays."""
+    """Softmax probabilities, labels and predictions for a loader (works for every modality)."""
     model.eval()
     probs, labels = [], []
     for batch in loader:
-        logits, _ = model(batch["image"].to(device, non_blocking=True))
+        logits, _ = forward_batch(model, batch, device)
         probs.append(torch.softmax(logits.float(), dim=1).cpu())
         labels.append(batch["label"])
     probs = torch.cat(probs).numpy()
@@ -41,132 +36,7 @@ def predict(model, loader, device) -> dict:
     return {"probs": probs, "labels": labels, "preds": probs.argmax(1)}
 
 
-# ----------------------------------------------------------------------------------------------
-# Metrics
-# ----------------------------------------------------------------------------------------------
-def macro_f1(y_true, y_pred) -> float:
-    """Macro F1 over classes that actually occur in y_true.
-
-    WHY: with tiny classes (esp. PlantDoc) a class can have zero test images; counting it would add a fake 0
-    and make scores depend on how the split happened to fall. The count of classes used is reported alongside.
-    """
-    present = np.unique(y_true)
-    return float(f1_score(y_true, y_pred, labels=present, average="macro", zero_division=0))
-
-
-def resolve_high_cost(cfg, class_names) -> list:
-    """Indices of the config's high-cost classes that exist in the class intersection (warn about the rest)."""
-    wanted = cfg["eval"]["high_cost_classes"]
-    idx = [class_names.index(n) for n in wanted if n in class_names]
-    missing = [n for n in wanted if n not in class_names]
-    if missing:
-        print(f"[WARNING] high-cost classes not in the class intersection (ignored): {missing}")
-    if not idx:
-        raise ValueError("None of eval.high_cost_classes exists in the class intersection - fix the config.")
-    return idx
-
-
-def classification_metrics(y_true, y_pred, class_names, high_cost_idx) -> tuple:
-    """Returns (summary dict, per-class DataFrame)."""
-    C = len(class_names)
-    p, r, f, s = precision_recall_fscore_support(y_true, y_pred, labels=range(C), zero_division=0)
-    per_class = pd.DataFrame({"class_name": class_names, "precision": p, "recall": r, "f1": f, "support": s,
-                              "high_cost": [i in high_cost_idx for i in range(C)]})
-    present = per_class["support"] > 0
-    hc = per_class[per_class["high_cost"] & present]
-    summary = {
-        "accuracy": float(accuracy_score(y_true, y_pred)),
-        "macro_f1": macro_f1(y_true, y_pred),
-        "macro_recall": float(per_class.loc[present, "recall"].mean()),
-        "macro_precision": float(per_class.loc[present, "precision"].mean()),
-        # recall averaged over high-cost classes only (a missed fast-spreading disease is the costly error)
-        "high_cost_macro_recall": float(hc["recall"].mean()) if len(hc) else float("nan"),
-        "n_high_cost_with_support": int(len(hc)),
-        "n_classes_with_support": int(present.sum()),
-        "n_samples": int(len(y_true)),
-    }
-    return summary, per_class
-
-
-def expected_calibration_error(probs, labels, n_bins: int = 15) -> tuple:
-    """ECE = sum over confidence bins of (bin_size/N) * |accuracy_in_bin - mean_confidence_in_bin|.
-
-    Returns (ece, bins DataFrame) - the DataFrame also feeds the reliability diagram.
-    """
-    conf = probs.max(1)
-    correct = (probs.argmax(1) == labels).astype(float)
-    edges = np.linspace(0, 1, n_bins + 1)
-    rows, ece = [], 0.0
-    for lo, hi in zip(edges[:-1], edges[1:]):
-        m = (conf > lo) & (conf <= hi)
-        if m.sum() == 0:
-            rows.append(dict(lo=lo, hi=hi, count=0, accuracy=np.nan, confidence=np.nan))
-            continue
-        acc, c = correct[m].mean(), conf[m].mean()
-        ece += m.mean() * abs(acc - c)
-        rows.append(dict(lo=lo, hi=hi, count=int(m.sum()), accuracy=acc, confidence=c))
-    return float(ece), pd.DataFrame(rows)
-
-
-# ----------------------------------------------------------------------------------------------
-# Plots
-# ----------------------------------------------------------------------------------------------
-def plot_confusion_matrix(y_true, y_pred, class_names, path, title=""):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    cm = confusion_matrix(y_true, y_pred, labels=range(len(class_names))).astype(float)
-    cm = cm / np.maximum(cm.sum(1, keepdims=True), 1)       # row-normalise: each row = "what happens to class X"
-    n = len(class_names)
-    fig, ax = plt.subplots(figsize=(max(6, 0.45 * n), max(5, 0.4 * n)))
-    im = ax.imshow(cm, cmap="Blues", vmin=0, vmax=1)
-    ax.set_xticks(range(n))
-    ax.set_yticks(range(n))
-    ax.set_xticklabels(class_names, rotation=90, fontsize=6)
-    ax.set_yticklabels(class_names, fontsize=6)
-    ax.set_xlabel("predicted")
-    ax.set_ylabel("true")
-    ax.set_title(title)
-    fig.colorbar(im, fraction=0.03)
-    fig.tight_layout()
-    fig.savefig(path, dpi=130)
-    plt.close(fig)
-
-
-def plot_reliability_diagram(bins: pd.DataFrame, ece: float, path, title=""):
-    """Bars = accuracy per confidence bin; diagonal = perfect calibration. Bars below diagonal = over-confident."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    ok = bins["count"] > 0
-    mid = (bins["lo"] + bins["hi"]) / 2
-    width = (bins["hi"] - bins["lo"]).iloc[0]
-    fig, ax = plt.subplots(figsize=(4.5, 4.5))
-    ax.bar(mid[ok], bins["accuracy"][ok], width=width, edgecolor="k", alpha=0.7, label="accuracy")
-    ax.plot([0, 1], [0, 1], "r--", label="perfect")
-    ax.set_xlabel("confidence")
-    ax.set_ylabel("accuracy")
-    ax.set_title(f"{title}\nECE={ece:.3f}")
-    ax.legend()
-    fig.tight_layout()
-    fig.savefig(path, dpi=130)
-    plt.close(fig)
-
-
-# ----------------------------------------------------------------------------------------------
-# Evaluating a trained checkpoint
-# ----------------------------------------------------------------------------------------------
-def load_checkpoint(cfg, ckpt_path, num_classes, device):
-    """Rebuild the model from the config and load saved weights (no need to download pretrained weights again)."""
-    cfg = copy.deepcopy(cfg)
-    cfg["model"]["pretrained"] = False
-    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
-    model = build_model(cfg, num_classes).to(device)
-    model.load_state_dict(ckpt["model_state"])
-    return model.eval(), ckpt
-
-
-def _full_metrics(pred: dict, class_names, high_cost_idx, n_bins, out_dir: Path, tag: str) -> dict:
+def full_metrics(pred: dict, class_names, high_cost_idx, n_bins, out_dir, tag: str) -> dict:
     """Metrics + per-class CSV + confusion matrix + reliability diagram for one test set."""
     summary, per_class = classification_metrics(pred["labels"], pred["preds"], class_names, high_cost_idx)
     ece, bins = expected_calibration_error(pred["probs"], pred["labels"], n_bins)
@@ -178,86 +48,101 @@ def _full_metrics(pred: dict, class_names, high_cost_idx, n_bins, out_dir: Path,
     return summary
 
 
-def evaluate_shifted(model, ckpt_path, cfg, bundle, seed: int, high_cost_idx, out_dir: Path) -> dict:
-    """Evaluate on PlantDoc (the shifted set). Guarded and logged - see module docstring."""
-    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    if ckpt.get("selected_on") != "id_val_macro_f1":
-        raise RuntimeError("Refusing to touch the shifted set: this checkpoint was not selected on ID validation macro F1.")
-    shifted_df, loader = build_shifted_test(bundle, cfg, seed)
-    log_path = results_dir(cfg) / "shifted_access_log.csv"
-    row = pd.DataFrame([dict(timestamp=dt.datetime.now().isoformat(timespec="seconds"), checkpoint=str(ckpt_path),
-                             seed=seed, experiment=cfg["experiment_name"], config_hash=config_hash(cfg),
-                             n_images=len(shifted_df))])
-    row.to_csv(log_path, mode="a", header=not log_path.exists(), index=False)   # log BEFORE evaluating
-    pred = predict(model, loader, get_device())
-    return _full_metrics(pred, bundle.class_names, high_cost_idx, cfg["eval"]["ece_bins"], out_dir, "shifted")
+def load_checkpoint(cfg, ckpt_path, num_classes, device):
+    """Rebuild the model from the config and load saved weights (no need to download pretrained weights again)."""
+    cfg = copy.deepcopy(cfg)
+    cfg["model"]["pretrained"] = False
+    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+    model = build_model(cfg, num_classes).to(device)
+    model.load_state_dict(ckpt["model_state"])
+    return model.eval(), ckpt
 
 
-def evaluate_run(cfg, seed: int, bundle=None) -> dict:
-    """Evaluate the saved best checkpoint of (config, seed) on ID test + shifted set; save metrics.json."""
+# ----------------------------------------------------------------------------------------------
+# ID evaluation of one run (no PlantDoc)
+# ----------------------------------------------------------------------------------------------
+def evaluate_id_run(cfg, seed: int, bundle=None) -> dict:
+    """Evaluate the saved best checkpoint of (config, seed) on the ID TEST set and merge into metrics.json."""
     set_seed(seed)
     device = get_device()
     bundle = bundle or prepare_data(cfg, verbose=False)
-    out_dir = run_dir(cfg, seed)
-    ckpt_path = out_dir / "best.pt"
-    model, ckpt = load_checkpoint(cfg, ckpt_path, bundle.num_classes, device)
+    out = run_dir(cfg, seed)
+    if not (out / "best.pt").exists():
+        raise FileNotFoundError(f"No checkpoint at {out / 'best.pt'}; train this run first.")
+    model, ckpt = load_checkpoint(cfg, out / "best.pt", bundle.num_classes, device)
     hc = resolve_high_cost(cfg, bundle.class_names)
-    n_bins = cfg["eval"]["ece_bins"]
+    pred = predict(model, make_loaders(bundle, cfg, seed)["test"], device)
+    id_metrics = full_metrics(pred, bundle.class_names, hc, cfg["eval"]["ece_bins"], out, "id_test")
 
-    id_pred = predict(model, make_loaders(bundle, cfg, seed)["test"], device)
-    id_metrics = _full_metrics(id_pred, bundle.class_names, hc, n_bins, out_dir, "id_test")
-    shifted_metrics = evaluate_shifted(model, ckpt_path, cfg, bundle, seed, hc, out_dir)
-
-    e = cfg["eval"]
-    metrics = {
+    m, e = cfg["model"], cfg["eval"]
+    uses_text = m.get("modality", "image") in ("text", "both")
+    updates = {
         "experiment": cfg["experiment_name"], "seed": seed, "config_hash": config_hash(cfg),
-        "smoke": cfg["smoke"]["enabled"], "best_epoch": ckpt["epoch"], "val_macro_f1": ckpt["val_macro_f1"],
+        "smoke": cfg["smoke"]["enabled"], "modality": m.get("modality", "image"),
+        "fusion": m.get("fusion", "concat") if m.get("modality") == "both" else None,
+        "backbone": m["name"], "text_mode": cfg["text"]["mode"] if uses_text else None,
+        "best_epoch": ckpt["epoch"], "val_macro_f1": ckpt["val_macro_f1"],
         "high_cost_classes_used": [bundle.class_names[i] for i in hc],
         "params": count_parameters(model),
-        "latency_ms": measure_latency_all(model, cfg["data"]["image_size"], e["latency_warmup"], e["latency_runs"]),
-        "id_test": id_metrics, "shifted_test": shifted_metrics,
-        "id_to_shifted_drop": {k: id_metrics[k] - shifted_metrics[k]
-                               for k in ("macro_f1", "macro_recall", "high_cost_macro_recall", "accuracy")},
+        "latency_ms": measure_latency_all(model, cfg["data"]["image_size"], e["latency_warmup"], e["latency_runs"],
+                                          cfg["text"] if uses_text else None),
+        "id_test": id_metrics,
     }
-    save_json(metrics, out_dir / "metrics.json")
-    print(f"[seed {seed}] ID macro-F1 {id_metrics['macro_f1']:.4f} | shifted macro-F1 {shifted_metrics['macro_f1']:.4f}")
-    return metrics
+    merged = merge_into_json(out / "metrics.json", updates)
+    print(f"[seed {seed}] {cfg['experiment_name']} ID macro-F1 {id_metrics['macro_f1']:.4f}")
+    return merged
+
+
+def evaluate_run(cfg, seed: int, bundle=None) -> dict:
+    """Phase 1 convenience: ID evaluation, then the shifted set (which is guarded and logged)."""
+    from .shifted import add_shifted_to_run          # lazy: PlantDoc code is loaded only here
+    bundle = bundle or prepare_data(cfg, verbose=False)
+    evaluate_id_run(cfg, seed, bundle)
+    return add_shifted_to_run(cfg, seed, bundle)
 
 
 # ----------------------------------------------------------------------------------------------
 # Aggregation over seeds
 # ----------------------------------------------------------------------------------------------
-def aggregate_runs(cfg) -> pd.DataFrame:
-    """Read every seed's metrics.json and report mean +/- std (sample std, ddof=1) with achieved-vs-target."""
-    files = sorted((results_dir(cfg) / "runs" / cfg["experiment_name"]).glob("seed_*/metrics.json"))
-    if not files:
-        raise FileNotFoundError("No metrics.json found - run evaluate first.")
-    runs = [load_json(f) for f in files]
+def _ms(vals):
+    """Mean and sample std (ddof=1). The std is NaN with fewer than two values."""
+    v = np.array(vals, dtype=float)
+    if len(v) == 0:
+        return float("nan"), float("nan")
+    return float(v.mean()), (float(v.std(ddof=1)) if len(v) > 1 else float("nan"))
 
-    def ms(vals):
-        v = np.array(vals, dtype=float)
-        return v.mean(), (v.std(ddof=1) if len(v) > 1 else float("nan"))
+
+def load_runs(cfg, experiment: str) -> list:
+    """All metrics.json of one experiment, from local results or the uploaded Phase 1 copy."""
+    return [load_json(f) for f in sorted(runs_root(cfg, experiment).glob("seed_*/metrics.json"))]
+
+
+def aggregate_runs(cfg) -> pd.DataFrame:
+    """Phase 1 table: one experiment, mean +/- std over seeds, with achieved-vs-target."""
+    runs = load_runs(cfg, cfg["experiment_name"])
+    if not runs:
+        raise FileNotFoundError("No metrics.json found - run evaluation first.")
+    tg = cfg["eval"]["targets"]
 
     def row(name, key_fn, target=None, higher_better=True):
-        m, s = ms([key_fn(r) for r in runs])
+        m, s = _ms([key_fn(r) for r in runs])
         met = "" if target is None else ("yes" if (m >= target if higher_better else m <= target) else "NO")
         return dict(metric=name, mean=m, std=s, target=target, met=met)
 
-    tg = cfg["eval"]["targets"]
     rows = []
     for split, label in (("id_test", "ID"), ("shifted_test", "Shifted")):
-        t_hc = tg["high_cost_recall"]
+        if not all(split in r for r in runs):
+            continue
         rows += [row(f"{label} macro F1", lambda r, s=split: r[s]["macro_f1"],
                      tg["shifted_macro_f1"] if split == "shifted_test" else None),
-                 row(f"{label} high-cost macro recall", lambda r, s=split: r[s]["high_cost_macro_recall"], t_hc),
+                 row(f"{label} high-cost macro recall", lambda r, s=split: r[s]["high_cost_macro_recall"], tg["high_cost_recall"]),
                  row(f"{label} ECE", lambda r, s=split: r[s]["ece"], tg["ece"], higher_better=False),
                  row(f"{label} accuracy", lambda r, s=split: r[s]["accuracy"])]
-    rows += [row("Drop in macro F1 (ID - shifted)", lambda r: r["id_to_shifted_drop"]["macro_f1"]),
-             row("Drop in high-cost recall (ID - shifted)", lambda r: r["id_to_shifted_drop"]["high_cost_macro_recall"]),
-             row("Params (M)", lambda r: r["params"]["total"] / 1e6, tg["params_m"], higher_better=False),
+    if all("shifted_test" in r for r in runs):
+        rows += [row("Drop in macro F1 (ID - shifted)", lambda r: r["id_to_shifted_drop"]["macro_f1"]),
+                 row("Drop in high-cost recall (ID - shifted)", lambda r: r["id_to_shifted_drop"]["high_cost_macro_recall"])]
+    rows += [row("Params (M)", lambda r: r["params"]["total"] / 1e6, tg["params_m"], higher_better=False),
              row("CPU latency (ms, batch 1)", lambda r: r["latency_ms"]["cpu"]["mean_ms"], tg["latency_ms"], higher_better=False)]
-    if all("gpu" in r["latency_ms"] for r in runs):
-        rows.append(row("GPU latency (ms, batch 1)", lambda r: r["latency_ms"]["gpu"]["mean_ms"], tg["latency_ms"], higher_better=False))
     table = pd.DataFrame(rows)
     table["n_seeds"] = len(runs)
     table["seeds"] = ",".join(str(r["seed"]) for r in runs)
@@ -272,16 +157,183 @@ def format_table(table: pd.DataFrame) -> str:
     return out[["metric", "value", "target", "met"]].to_string(index=False)
 
 
-if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Evaluate saved checkpoints (ID test + shifted set).")
-    ap.add_argument("--config", default="configs/baseline.yaml")
-    ap.add_argument("--seeds", type=int, nargs="*", help="override config seeds")
-    ap.add_argument("--smoke", action="store_true")
+def select_best(rows: list, params_budget: float, latency_target_ms: float):
+    """Pick the variant with the best mean ID-VALIDATION macro F1 that fits the budgets.
+
+    RULE, written before any results exist:
+      candidates = variants with params <= params_budget AND mean CPU latency <= latency_target_ms
+      winner     = candidate with the highest mean val_macro_f1 (ID validation, NOT test, NOT shifted)
+      ties       = first listed variant (the control), so a tie never counts as evidence for a change
+    Each row is a dict with keys: variant, val_macro_f1, params, cpu_latency_ms.
+    Shifted metrics are never an input. Returns (winner name or None, candidate rows).
+    """
+    ok = [r for r in rows if r["params"] <= params_budget and r["cpu_latency_ms"] <= latency_target_ms
+          and r["val_macro_f1"] == r["val_macro_f1"]]
+    if not ok:
+        return None, []
+    best = max(ok, key=lambda r: r["val_macro_f1"])                  # max() keeps the first of equal values
+    return best["variant"], ok
+
+
+def group_table(cfg, experiments: list, control: str) -> pd.DataFrame:
+    """One row per variant. ID metrics always; shifted columns only where the shifted set was scored.
+
+    The 'vs control' columns compare with the control's seed-to-seed std. A difference smaller than that std is
+    noise, not evidence; the table says so in the `verdict` column.
+    """
+    ctrl_runs = load_runs(cfg, control)
+    c_id_mean, c_id_std = _ms([r["id_test"]["macro_f1"] for r in ctrl_runs])
+    c_sh = [r["shifted_test"]["macro_f1"] for r in ctrl_runs if "shifted_test" in r]
+    c_sh_mean, c_sh_std = _ms(c_sh)
+    rows = []
+    for exp in experiments:
+        runs = load_runs(cfg, exp)
+        if not runs:
+            rows.append(dict(variant=exp, n_seeds=0, note="not run yet"))
+            continue
+        hashes = {r["config_hash"] for r in runs}
+        assert len(hashes) == 1, f"{exp}: seeds were run with different configs ({hashes}); re-run them"
+        id_mf = _ms([r["id_test"]["macro_f1"] for r in runs])
+        id_hc = _ms([r["id_test"]["high_cost_macro_recall"] for r in runs])
+        id_ece = _ms([r["id_test"]["ece"] for r in runs])
+        val = _ms([r["val_macro_f1"] for r in runs])
+        lat = _ms([r["latency_ms"]["cpu"]["mean_ms"] for r in runs])
+        row = dict(variant=exp, n_seeds=len(runs), modality=runs[0].get("modality"), fusion=runs[0].get("fusion"),
+                   backbone=runs[0].get("backbone"), text_mode=runs[0].get("text_mode"),
+                   val_macro_f1_mean=val[0], id_macro_f1_mean=id_mf[0], id_macro_f1_std=id_mf[1],
+                   id_high_cost_recall_mean=id_hc[0], id_high_cost_recall_std=id_hc[1],
+                   id_ece_mean=id_ece[0], id_ece_std=id_ece[1],
+                   params_m=_ms([r["params"]["total"] / 1e6 for r in runs])[0],
+                   cpu_latency_ms_mean=lat[0], cpu_latency_ms_std=lat[1])
+        delta = id_mf[0] - c_id_mean
+        row["delta_id_macro_f1_vs_control"] = delta
+        row["control_id_macro_f1_std"] = c_id_std
+        row["verdict_id"] = ("control" if exp == control else
+                             "cannot judge: needs >= 2 seeds for the control" if c_id_std != c_id_std else
+                             "within noise (|delta| < control std)" if abs(delta) < c_id_std else
+                             "better than control by more than control std" if delta > 0 else
+                             "worse than control by more than control std")
+        if all("shifted_test" in r for r in runs):
+            sh = _ms([r["shifted_test"]["macro_f1"] for r in runs])
+            shhc = _ms([r["shifted_test"]["high_cost_macro_recall"] for r in runs])
+            sece = _ms([r["shifted_test"]["ece"] for r in runs])
+            sdelta = sh[0] - c_sh_mean if c_sh else float("nan")
+            row.update(shifted_macro_f1_mean=sh[0], shifted_macro_f1_std=sh[1],
+                       shifted_high_cost_recall_mean=shhc[0], shifted_high_cost_recall_std=shhc[1],
+                       shifted_ece_mean=sece[0], shifted_ece_std=sece[1],
+                       delta_shifted_macro_f1_vs_control=sdelta, control_shifted_macro_f1_std=c_sh_std)
+        else:
+            row["note"] = "shifted set not scored yet (run --shifted once)"
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def sanity_warnings(tbl: pd.DataFrame, control: str) -> list:
+    """Plain-language warnings written into the report. They never change any number."""
+    msgs = []
+    by = {r["variant"]: r for _, r in tbl.iterrows() if r.get("n_seeds", 0)}
+    if "a1_text_only" in by and by["a1_text_only"]["id_macro_f1_mean"] >= 0.90:
+        msgs.append("WARNING: text alone nearly solves the task (ID macro F1 >= 0.90). The notes may leak the label; "
+                    "re-check the symptom bank and the note writer before trusting any fusion result.")
+    if "a1_image_text_full" in by and "a0_image_only" in by:
+        ctrl = by["a0_image_only"]
+        gain = by["a1_image_text_full"]["id_macro_f1_mean"] - ctrl["id_macro_f1_mean"]
+        std = ctrl["id_macro_f1_std"]
+        if std != std:
+            msgs.append(f"Only one seed so far: the image+text vs image-only gain ({gain:+.4f}) cannot be judged "
+                        "against noise. Run all seeds before reading anything into it.")
+        elif gain < 0:
+            msgs.append(f"Image+text is WORSE than image-only on ID by {-gain:.4f} macro F1.")
+        elif gain < std:
+            msgs.append(f"Image+text beats image-only on ID by only {gain:.4f}, which is less than one std "
+                        f"({std:.4f}). That is not evidence of a gain.")
+    return msgs
+
+
+def write_group_outputs(cfg, group: str, tbl: pd.DataFrame, control: str) -> None:
+    """CSV table plus bar charts with error bars (ID macro F1, and shifted macro F1 when scored)."""
+    rdir = results_dir(cfg)
+    tbl.to_csv(rdir / f"ablation_{group}.csv", index=False)
+    ok = tbl[tbl["n_seeds"] > 0]
+    if ok.empty:
+        return
+    bar_with_errors(list(ok["variant"]), ok["id_macro_f1_mean"], ok["id_macro_f1_std"],
+                    rdir / f"ablation_{group}_id_macro_f1.png", f"{group} ID test macro F1 (mean +/- std)", "macro F1")
+    if "shifted_macro_f1_mean" in ok and ok["shifted_macro_f1_mean"].notna().any():
+        bar_with_errors(list(ok["variant"]), ok["shifted_macro_f1_mean"], ok["shifted_macro_f1_std"],
+                        rdir / f"ablation_{group}_shifted_macro_f1.png",
+                        f"{group} shifted (PlantDoc) macro F1 (mean +/- std)", "macro F1")
+
+
+def print_group_report(cfg, group: str, experiments: list, control: str, budgets: dict) -> pd.DataFrame:
+    """Print the group table, the rule-based pick (ID validation only), and the sanity warnings."""
+    tbl = group_table(cfg, experiments, control)
+    write_group_outputs(cfg, group, tbl, control)
+    cols = [c for c in ["variant", "n_seeds", "val_macro_f1_mean", "id_macro_f1_mean", "id_macro_f1_std",
+                        "id_high_cost_recall_mean", "id_ece_mean", "params_m", "cpu_latency_ms_mean",
+                        "delta_id_macro_f1_vs_control", "verdict_id", "shifted_macro_f1_mean",
+                        "shifted_macro_f1_std", "delta_shifted_macro_f1_vs_control"] if c in tbl.columns]
+    print(f"\n=== {group} (control: {control}) ===")
+    print(tbl[cols].to_string(index=False, float_format=lambda x: f"{x:.4f}"))
+    cands = [dict(variant=r["variant"], val_macro_f1=r["val_macro_f1_mean"], params=r["params_m"] * 1e6,
+                  cpu_latency_ms=r["cpu_latency_ms_mean"]) for _, r in tbl.iterrows() if r.get("n_seeds", 0)]
+    winner, _ = select_best(cands, budgets["params"], budgets["latency"])
+    print(f"select_best (ID validation macro F1, within budget): {winner}")
+    for msg in sanity_warnings(tbl, control):
+        print(msg)
+    return tbl
+
+
+# ----------------------------------------------------------------------------------------------
+# CLI
+# ----------------------------------------------------------------------------------------------
+def _cli():
+    from .plan import PLAN_PATH, BASE_PATH, experiment_config, experiments_to_run, groups_to_run, load_plan
+    from .shifted import add_shifted_to_run
+
+    ap = argparse.ArgumentParser(description="Evaluate runs. Shifted (PlantDoc) scoring is a separate, explicit step.")
+    ap.add_argument("--config", default=None, help="base config (default: baseline.yaml, or ablation_base.yaml with --ablation)")
+    ap.add_argument("--plan", default=PLAN_PATH)
+    ap.add_argument("--ablation", help="A1 | A2 | A3 | A4 | all  (ablation mode)")
+    ap.add_argument("--seeds", type=int, nargs="*", help="override the config seeds")
+    ap.add_argument("--smoke", action="store_true", help="smoke results only (results/smoke)")
+    ap.add_argument("--no-pretrained", action="store_true")
+    ap.add_argument("--previous-results", default=None, help="folder with the uploaded Phase 1 results")
+    ap.add_argument("--shifted", action="store_true", help="score the PlantDoc set ONCE per run (explicit)")
+    ap.add_argument("--repeat-reason", default=None, help="needed to score a run's shifted set again (logged)")
+    ap.add_argument("--report", action="store_true", help="print group tables and plots (no scoring)")
     a = ap.parse_args()
-    cfg = load_config(a.config)
-    if a.smoke:
-        cfg = apply_smoke_overrides(cfg)
-    bundle = prepare_data(cfg, verbose=False)
-    for sd in a.seeds or cfg["seeds"]:
-        evaluate_run(cfg, sd, bundle)
-    print(format_table(aggregate_runs(cfg)))
+
+    if a.ablation is None:                                   # Phase 1 mode
+        cfg = load_config(a.config or "configs/baseline.yaml")
+        if a.smoke:
+            cfg = apply_smoke_overrides(cfg)
+        bundle = prepare_data(cfg, verbose=False)
+        for sd in a.seeds or cfg["seeds"]:
+            evaluate_run(cfg, sd, bundle)
+        print(format_table(aggregate_runs(cfg)))
+        return
+
+    plan = load_plan(a.plan)
+    base = a.config or BASE_PATH
+    groups = groups_to_run(plan, a.ablation)
+    budgets = dict(params=plan["budgets"]["params_m"] * 1e6, latency=plan["budgets"]["cpu_latency_ms"])
+    if a.shifted:                                             # each experiment once, even if two groups share it
+        for exp in experiments_to_run(plan, groups):
+            for sd in a.seeds or load_config(base)["seeds"]:
+                cfg = experiment_config(base, plan, exp, smoke=a.smoke, previous_results=a.previous_results,
+                                        pretrained=not a.no_pretrained)
+                if not (run_dir(cfg, sd) / "metrics.json").exists():
+                    print(f"[skip] {exp} seed {sd}: no ID metrics yet, train and evaluate first")
+                    continue
+                bundle = prepare_data(cfg, verbose=False)
+                add_shifted_to_run(cfg, sd, bundle, a.repeat_reason)
+    if a.report or not a.shifted:
+        for g in groups:
+            experiments = plan["groups"][g]["experiments"]
+            control = plan["groups"][g]["control"]
+            cfg = experiment_config(base, plan, control, smoke=a.smoke, previous_results=a.previous_results)
+            print_group_report(cfg, g, experiments, control, budgets)
+
+if __name__ == "__main__":
+    _cli()

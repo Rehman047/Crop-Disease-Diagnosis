@@ -11,6 +11,9 @@ paths:
   plantvillage_root: null   # folder that CONTAINS the class folders (e.g. .../plantvillage dataset/color)
   plantdoc_root: null       # folder that contains the PlantDoc split folders (train/ and test/)
   results_dir: results
+  # Folder of an uploaded Phase 1 results copy (e.g. a Kaggle dataset). Used only to reuse the identical split and
+  # to read the Phase 1 control runs and the Phase 1 shifted-access log. Null = use local results only.
+  previous_results: null
 
 data:
   image_size: 224           # use 160 for speed
@@ -41,6 +44,7 @@ data:
     yellow curl virus: yellow virus        # PV "Tomato_Yellow_Leaf_Curl_Virus" ~ PlantDoc "Tomato leaf yellow virus"
     spider mites two spotted spider mite: spider mites      # PV name
     two spotted spider mites: spider mites                  # PlantDoc name
+    spot: bacterial spot          # PlantDoc "Bell_pepper_leaf_spot" ~ PV "Pepper,_bell___Bacterial_spot" (ASSUMPTION: verify)
 
 model:
   name: efficientnet_b0
