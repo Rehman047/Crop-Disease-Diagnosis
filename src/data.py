@@ -1,15 +1,15 @@
-"""Data pipeline: dataset discovery, class intersection, leakage-aware split, transforms, loaders, analysis plots.
+"""Data pipeline: dataset discovery, class intersection, leakage-aware split, transforms, loaders.
 
 Design rules (see README):
   * PlantVillage (PV) = in-distribution. Split 70/15/15 with near-duplicate groups kept together.
-  * PlantDoc = SHIFTED TEST SET ONLY. Everything that touches PlantDoc images lives in the
-    "SHIFTED TEST SET" section at the bottom and is imported only by evaluate.py / the notebook.
-    train.py never imports it, so a training run cannot see PlantDoc.
+  * PlantDoc = SHIFTED TEST SET. This file only reads PlantDoc FOLDER NAMES (for the class intersection).
+    Loading PlantDoc images for scoring lives in shifted.py, which training never imports.
   * Nothing here invents numbers: every count comes from the files on disk.
 """
 import json
 import math
 import os
+import shutil
 import re
 from dataclasses import dataclass
 from multiprocessing import Pool
@@ -22,6 +22,7 @@ from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 from torchvision import transforms
 
+from .text import TextSource
 from .utils import results_dir, seed_worker
 
 try:
@@ -321,6 +322,28 @@ def group_stratified_split(df, ratios: dict, seed: int) -> pd.Series:
     return split
 
 
+def _adopt_previous_split(prev_dir: Path, rdir: Path, meta: dict) -> bool:
+    """Copy the split, pHash cache and duplicate report from an earlier results folder (e.g. Phase 1 on Kaggle).
+
+    WHY: a fresh Kaggle session has an empty results/ folder. Without this, the split would be recomputed, and
+    nothing guarantees the recomputed split matches the one the Phase 1 numbers were measured on. We copy only
+    when the saved settings match EXACTLY; otherwise we recompute and say so.
+    """
+    src = prev_dir / "splits"
+    if not (src / "meta.json").exists():
+        print(f"[previous_results] no split found in {prev_dir}; the split will be computed from the datasets.")
+        return False
+    if json.loads((src / "meta.json").read_text()) != json.loads(json.dumps(meta)):
+        print(f"[previous_results] split settings differ in {prev_dir}; NOT reusing it (split will be recomputed).")
+        return False
+    shutil.copytree(src, rdir / "splits", dirs_exist_ok=True)
+    for f in ("phash_cache.csv", "duplicate_report.json"):
+        if (prev_dir / f).exists():
+            shutil.copy(prev_dir / f, rdir / f)
+    print(f"[previous_results] reused the split from {prev_dir} (settings identical).")
+    return True
+
+
 @dataclass
 class DataBundle:
     """Everything training needs, and nothing about PlantDoc images."""
@@ -383,6 +406,9 @@ def prepare_data(cfg, verbose=True) -> DataBundle:
                 classes=class_names, smoke=smoke)
     sdir = rdir / "splits"
     sdir.mkdir(exist_ok=True)
+    prev = cfg["paths"].get("previous_results")
+    if prev and not (sdir / "meta.json").exists():
+        _adopt_previous_split(Path(prev), rdir, meta)
     if (sdir / "meta.json").exists() and json.loads((sdir / "meta.json").read_text()) == json.loads(json.dumps(meta)):
         splits = {s: pd.read_csv(sdir / f"{s}.csv") for s in ("train", "val", "test")}
         dup_report = json.loads((rdir / "duplicate_report.json").read_text())
@@ -442,128 +468,57 @@ def build_transforms(image_size: int, train: bool):
 
 
 class LeafDataset(Dataset):
-    """Returns a dict with the image tensor, integer label and the metadata (crop, condition).
+    """One row -> dict(image, text_ids, text_mask, note, label, crop, condition).
 
-    Phase 2 will turn crop/condition into a text note; carrying them now means no data-code rewrite later.
+    Unused inputs are replaced by tiny dummy tensors, so every batch has the same keys and the model decides what
+    to use. WHY: a text-only ablation then never decodes a single JPEG, which keeps it fast.
+    `text` is a callable (crop, condition, path) -> (ids, mask, info) from text.TextSource, or None.
     """
-    def __init__(self, df: pd.DataFrame, root, transform):
-        self.df, self.root, self.transform = df.reset_index(drop=True), Path(root), transform
+    def __init__(self, df: pd.DataFrame, root, transform=None, text=None):
+        self.df, self.root = df.reset_index(drop=True), Path(root)
+        self.transform, self.text = transform, text
 
     def __len__(self):
         return len(self.df)
 
     def __getitem__(self, i):
         r = self.df.iloc[i]
-        img = Image.open(self.root / r["path"]).convert("RGB")   # PlantDoc contains RGBA/greyscale files
-        return {"image": self.transform(img), "label": int(r["label"]), "crop": r["crop"],
-                "condition": r["condition"], "index": i}
+        if self.transform is not None:
+            img = Image.open(self.root / r["path"]).convert("RGB")   # PlantDoc contains RGBA/greyscale files
+            image = self.transform(img)
+        else:
+            image = torch.zeros(1)
+        if self.text is not None:
+            ids, mask, info = self.text(r["crop"], r["condition"], r["path"])
+            note = info["note"]
+        else:
+            ids, mask, note = torch.zeros(1, 1, dtype=torch.long), torch.zeros(1), ""
+        return {"image": image, "text_ids": ids, "text_mask": mask, "note": note,
+                "label": int(r["label"]), "crop": r["crop"], "condition": r["condition"], "index": i}
 
 
 def _loader(ds, cfg, shuffle, seed):
     d = cfg["data"]
     g = torch.Generator()
-    g.manual_seed(seed)
-    return DataLoader(ds, batch_size=d["batch_size"], shuffle=shuffle, num_workers=d["num_workers"],
+    g.manual_seed(seed)                       # the shuffle order is fixed by the seed, so runs are repeatable
+    workers = d["num_workers"]
+    return DataLoader(ds, batch_size=d["batch_size"], shuffle=shuffle, num_workers=workers,
                       worker_init_fn=seed_worker, generator=g, pin_memory=torch.cuda.is_available(),
+                      # WHY: with workers > 0, persistent workers avoid restarting processes every epoch (slow on
+                      # Kaggle). They are only valid with workers, so the option is set only then.
+                      persistent_workers=workers > 0,
                       drop_last=shuffle and len(ds) > d["batch_size"])   # drop a ragged last batch only when training
 
 
 def make_loaders(bundle: DataBundle, cfg, seed: int) -> dict:
     """In-distribution loaders ONLY (train/val/test of PlantVillage)."""
     size = cfg["data"]["image_size"]
-    return {s: _loader(LeafDataset(df, bundle.pv_root, build_transforms(size, train=(s == "train"))),
-                       cfg, shuffle=(s == "train"), seed=seed)
-            for s, df in bundle.splits.items()}
-
-
-# ----------------------------------------------------------------------------------------------
-# 5. SHIFTED TEST SET (PlantDoc). Imported by evaluate.py / notebook only - never by train.py.
-# ----------------------------------------------------------------------------------------------
-def build_shifted_test(bundle: DataBundle, cfg, seed: int = 0):
-    """PlantDoc images for the intersection classes -> (dataframe, DataLoader). There is NO train/val variant.
-
-    Labels are mapped to the SAME class ids as PlantVillage via the saved class mapping.
-    """
-    folders = plantdoc_class_folders(bundle.plantdoc_root, cfg["data"]["plantdoc_dirs"])
-    rows = []
-    for r in bundle.mapping.itertuples():
-        for folder in r.plantdoc_folders.split(";"):
-            rows += [dict(path=p, label=r.class_id, class_name=r.class_name, crop=r.crop, condition=r.condition)
-                     for p in folders[folder]]
-    df = pd.DataFrame(rows)
-    if cfg["smoke"]["enabled"]:
-        df = df.sample(min(len(df), cfg["smoke"]["n_shifted_images"]), random_state=cfg["split_seed"]).reset_index(drop=True)
-    ds = LeafDataset(df, bundle.plantdoc_root, build_transforms(cfg["data"]["image_size"], train=False))
-    return df, _loader(ds, cfg, shuffle=False, seed=seed)
-
-
-# ----------------------------------------------------------------------------------------------
-# 6. Data analysis outputs (PNG + CSV)
-# ----------------------------------------------------------------------------------------------
-def analyse_data(bundle: DataBundle, shifted_df: pd.DataFrame, cfg) -> pd.DataFrame:
-    """Class distribution (train / val / test / PlantDoc), imbalance ratios, bar chart. Saved to results/."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    rdir = results_dir(cfg)
-    C = bundle.num_classes
-    tab = pd.DataFrame({"class_name": bundle.class_names})
-    for s, d in bundle.splits.items():
-        tab[f"pv_{s}"] = np.bincount(d["label"], minlength=C)
-    tab["plantdoc"] = np.bincount(shifted_df["label"], minlength=C)
-    tab.to_csv(rdir / "class_distribution.csv", index=False)
-
-    def ratio(counts):   # imbalance ratio = largest class / smallest NON-EMPTY class
-        nz = counts[counts > 0]
-        return float(nz.max() / nz.min()) if len(nz) else float("nan")
-    imb = {"pv_train_imbalance_ratio": ratio(tab["pv_train"].values),
-           "plantdoc_imbalance_ratio": ratio(tab["plantdoc"].values),
-           "plantdoc_empty_classes": int((tab["plantdoc"] == 0).sum())}
-    (rdir / "imbalance.json").write_text(json.dumps(imb, indent=2))
-
-    fig, ax = plt.subplots(1, 2, figsize=(14, max(4, 0.28 * C)), sharey=True)
-    y = np.arange(C)
-    ax[0].barh(y, tab["pv_train"], color="tab:blue")
-    ax[0].set_title(f"PlantVillage train (imbalance {imb['pv_train_imbalance_ratio']:.1f}x)")
-    ax[1].barh(y, tab["plantdoc"], color="tab:orange")
-    ax[1].set_title(f"PlantDoc shifted test (imbalance {imb['plantdoc_imbalance_ratio']:.1f}x)")
-    ax[0].set_yticks(y)
-    ax[0].set_yticklabels(bundle.class_names, fontsize=7)
-    ax[0].invert_yaxis()
-    for a in ax:
-        a.set_xlabel("images")
-    fig.tight_layout()
-    fig.savefig(rdir / "class_distribution.png", dpi=150)
-    plt.close(fig)
-    return tab
-
-
-def plot_shift_grid(bundle: DataBundle, shifted_df: pd.DataFrame, cfg, n_classes=6, n_per_side=3):
-    """Same class, PlantVillage (left) vs PlantDoc (right): a visual of the domain shift."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    rdir = results_dir(cfg)
-    rng = np.random.RandomState(cfg["split_seed"])
-    train = bundle.splits["train"]
-    both = [c for c in range(bundle.num_classes)
-            if (train["label"] == c).sum() >= n_per_side and (shifted_df["label"] == c).sum() >= n_per_side]
-    chosen = rng.choice(both, size=min(n_classes, len(both)), replace=False) if both else []
-    if len(chosen) == 0:
-        print("[WARNING] no class has enough images in both datasets for the shift grid")
-        return
-    fig, axes = plt.subplots(len(chosen), 2 * n_per_side, figsize=(2.2 * 2 * n_per_side, 2.3 * len(chosen)))
-    axes = np.atleast_2d(axes)
-    for row, c in enumerate(chosen):
-        for side, (df, root, tag) in enumerate([(train, bundle.pv_root, "PlantVillage"),
-                                                (shifted_df, bundle.plantdoc_root, "PlantDoc")]):
-            sel = df[df["label"] == c].sample(n_per_side, random_state=int(rng.randint(1e6)))
-            for k, p in enumerate(sel["path"]):
-                a = axes[row, side * n_per_side + k]
-                a.imshow(Image.open(Path(root) / p).convert("RGB"))
-                a.axis("off")
-                if k == 0:
-                    a.set_title(f"{tag}: {bundle.class_names[c]}", fontsize=7, loc="left")
-    fig.tight_layout()
-    fig.savefig(rdir / "shift_grid.png", dpi=130)
-    plt.close(fig)
+    modality = cfg["model"].get("modality", "image")
+    need_img = modality in ("image", "both")
+    need_txt = modality in ("text", "both")
+    out = {}
+    for s, df in bundle.splits.items():
+        transform = build_transforms(size, train=(s == "train")) if need_img else None
+        text = TextSource(cfg["text"], bundle.mapping, train=(s == "train")) if need_txt else None
+        out[s] = _loader(LeafDataset(df, bundle.pv_root, transform, text), cfg, shuffle=(s == "train"), seed=seed)
+    return out

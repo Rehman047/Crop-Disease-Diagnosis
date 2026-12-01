@@ -1,0 +1,120 @@
+# DRAFT written by an AI assistant from general knowledge. The team must review each entry against a cited
+# agronomy/extension source before reporting. Keys must match the canonical condition names produced by
+# src/data.py (e.g. "late blight", "mosaic virus"); a missing key stops the run with a clear error.
+#
+# RULES for entries (enforced by tests/test_text.py where possible):
+#   1. Describe only what a farmer can SEE on the leaf. Never name the disease, pathogen, or a word from the
+#      condition name (e.g. no "blight" in late-blight entries). Otherwise the note leaks the label and the
+#      text branch "wins" by reading the answer.
+#   2. At least 4 paraphrases per condition, so the text model cannot memorise one phrase.
+#   3. Keep wording plain, the way a farmer would write it. Do not add treatments or diagnoses.
+
+conditions:
+  healthy:
+    - the leaves are green and evenly coloured with no marks
+    - the leaf surface looks smooth and uniform
+    - no discoloured or damaged areas on the leaves
+    - the plant looks normal and vigorous
+    - leaves have the usual colour and no spots on them
+
+  late blight:
+    - large dark water-soaked patches on the leaves that spread quickly in wet weather
+    - greasy looking dark lesions with a pale edge on the leaf tips and edges
+    - brown and black patches growing fast, with white fuzzy growth under the leaves in the morning
+    - leaves turning dark brown quickly and the whole leaf can collapse within days
+
+  early blight:
+    - small dark brown marks with rings like a target on the older lower leaves
+    - concentric brown rings on the lower leaves that turn yellow around them
+    - dark circular patches with yellow halos starting on the oldest leaves
+    - brown lesions with a bull's eye pattern on older leaves
+
+  blight:
+    - long grey-green lesions on the leaves that look like cigar shapes
+    - elongated tan patches running along the leaf veins
+    - large spindle-shaped lesions that turn greyish brown
+    - leaves with long brown streaks that join together
+
+  rust:
+    - small reddish-brown pustules scattered on both sides of the leaf
+    - orange-brown powdery dots that rub off on the fingers
+    - rows of small brown-orange bumps on the leaf surface
+    - tiny raised brown marks with a dusty texture on the underside
+
+  gray spot:
+    - narrow rectangular tan lesions limited by the leaf veins
+    - pale greyish streaks with straight edges between the veins
+    - thin brown-grey bands running parallel to the leaf veins
+    - rectangular ashy coloured patches that stop at the veins
+
+  scab:
+    - olive-green velvety patches on the upper leaf surface
+    - dark crusty blotches on the leaves that look rough
+    - dark scaly marks on young leaves that can distort the leaf shape
+    - rough dark patches on leaves and some leaf curling
+
+  bacterial spot:
+    - small water-soaked specks that turn dark brown with yellow halos
+    - tiny dark brown specks on leaves, sometimes with a yellow ring
+    - angular dark lesions that look wet and greasy
+    - leaf areas that look water-soaked then dry out and crack
+
+  mold:
+    - pale yellow patches on the upper side with a fuzzy olive growth underneath
+    - yellowish blotches on top and a velvety greyish coating on the underside
+    - leaves curl and show grey fuzz on the lower surface
+    - pale patches on top of the leaf with dusky growth below
+
+  mosaic virus:
+    - light and dark green patches making a mottled look on the leaves
+    - leaves look blotchy with uneven light and dark green areas and puckered texture
+    - young leaves are narrow, distorted and show pale streaks
+    - the leaf colour is patchy and the leaf surface looks wrinkled
+
+  yellow virus:
+    - leaves curl upward at the edges and the new growth looks pale
+    - small curled leaves with pale golden margins and stunted growth
+    - the leaf veins look clear and the leaves are curled and small
+    - leaves have a pale golden colour and the plant looks stunted
+
+  spider mites:
+    - tiny speckled dots on the leaves and fine webbing on the undersides
+    - leaves look silvery and bronzed with fine webs between the leaves
+    - pale stippling on the leaves that makes them look dusty
+    - leaves look faded with fine threads on the lower surface
+
+  target spot:
+    - round tan lesions with dark concentric rings on the leaves
+    - circular brown patches with rings, sometimes merging into large areas
+    - brown circles with rings on the leaf surface that grow over time
+    - leaves with ringed brown marks that drop off in the centre
+
+  scorch:
+    - leaf margins turn brown and dry, often starting at the tips
+    - edges of the leaves look burnt and crisp
+    - browning from the leaf tips spreading inwards with dry crispy edges
+    - the leaf edges look scorched and the surface is dry
+
+  esca black measles:
+    - small dark streaks on the leaves between the veins, giving a tiger-striped look
+    - leaves with a striped or tiger pattern and dried-out patches
+    - dark marks on the leaf that fade into light tan blotches
+    - leaves with streaks and patches that dry out at the edges
+
+  black rot:
+    - round brown lesions with dark edges and tiny dark dots inside them
+    - brown circular spots with a dark border on the leaf
+    - leaf patches that turn brown and dry out from the centre
+    - brown leaf areas with dark borders that spread outwards
+
+  septoria spot:
+    - many small round grey dots with dark edges, mainly on lower leaves
+    - tiny circular lesions with pale centres scattered across lower leaves
+    - small grey circles with dark rims on the older leaves
+    - many little round marks with light middles on the lower leaves
+
+  powdery mildew:
+    - white dusty coating on the upper leaf surface
+    - a flour-like white dusting that can be wiped off with a finger
+    - leaves look as if lightly dusted with white
+    - a white film on top of the leaves that spreads over time
