@@ -1,0 +1,46 @@
+# Phase 2 ablation base: the protocol shared by every ablation run.
+# Inherits everything from baseline.yaml (same split, same targets, same high-cost list) and changes only the
+# protocol: image size 160 and 12 epochs, so ~30 runs fit on free GPUs. The ablation's control (a0_image_only)
+# is re-run under THIS protocol, so it is compared fairly; the Phase 1 headline (224 px, 20 epochs) is not mixed in.
+# Each line in configs/ablations.yaml changes one factor from here.
+
+extends: baseline.yaml
+experiment_name: ablation_base      # overridden per experiment by configs/ablations.yaml
+
+data:
+  image_size: 160
+  num_workers: 4
+
+train:
+  epochs: 12
+  early_stop_patience: 4
+
+model:
+  name: efficientnet_b0             # image trunk: efficientnet_b0 | mobilenet_v3_small | resnet18
+  pretrained: true
+  dropout: 0.3
+  modality: image                   # image | text | both
+  fusion: concat                    # concat | late | cross_attention   (used only when modality = both)
+  fusion_hidden: 256                # width of the fusion MLP
+  attn_dim: 256                     # cross-attention width (used only by fusion = cross_attention)
+  attn_heads: 4
+
+loss:
+  name: ce_weighted                 # ce_weighted | focal | ce_label_smoothing
+
+# Synthetic farmer notes (see src/text.py and README: notes are generated, not real farmer data).
+text:
+  mode: full                        # full = crop + stage + symptom + context | crop_only = no symptom phrase
+  bank_path: configs/symptom_bank.yaml
+  text_seed: 0                      # fixes the notes of the val / test / shifted sets
+  max_tokens: 32                    # words kept per note
+  max_ngrams: 12                    # character 3-grams kept per word
+  buckets: 2048                     # hashed n-gram vocabulary size (bucket 0 = padding)
+  embed_dim: 128
+  gru_hidden: 64                    # BiGRU output = 2 * 64 = 128
+  # ASSUMPTIONS (defaults, to be justified in the report): how noisy a farmer's note is.
+  p_symptom_missing: 0.2            # no symptom described
+  p_symptom_wrong: 0.15             # describes another condition's symptoms
+  p_typo: 0.05                      # per word (words of 4+ letters)
+  p_word_drop: 0.05                 # per word
+  text_dropout: 0.0                 # TRAINING only: whole note replaced by empty text (Phase 4 uses this idea)
