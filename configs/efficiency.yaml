@@ -1,0 +1,31 @@
+# Phase 3 settings that are NOT part of any experiment's training config (so they never change a run's config hash):
+# INT8 conversion, the same-session benchmark, the Pareto tie tolerance and the text-reliability sweep.
+# The operating-point rule is pre-registered separately in configs/operating_point.yaml.
+
+quantize:
+  # Which trained models get an INT8 copy. Dropped first if compute is short: the LAST entry (a4_resnet18).
+  sources: [a1_image_text_full, a4_mobilenet_v3_small, e1_distill_mobilenet, a4_resnet18]
+  backend: fbgemm            # x86 CPU kernels (Kaggle/most laptops). "x86" is the newer alias; same family.
+  calib_images: 512          # ID TRAIN images used to set the activation ranges of the image trunk
+  calib_seed: 0              # fixed, so the calibration subset is identical for every model and re-run
+  fp32_cpu_reference: true   # also score the FP32 source on CPU here, so the INT8-vs-FP32 delta is not mixed with GPU/AMP effects
+
+benchmark:
+  threads: [1, all]          # CPU thread settings; "all" = every core of this machine
+  repeats: 3                 # independent repeats of the timing loop (mean +/- std over repeats)
+  warmup: 10                 # untimed calls before each timing loop
+  runs: 100                  # timed calls per repeat
+  gpu_batch: 32              # batch size of the GPU throughput measurement
+  gpu_throughput_batches: 20 # timed batches for it
+
+pareto:
+  tol_f1: 0.002              # noise-aware dominance: macro-F1 differences below this count as a tie
+
+text_sweep:
+  seeds: null                # null = all seeds of each model
+  wrong_rates: [0.0, 0.15, 0.3, 0.5, 0.75, 1.0]      # p_symptom_wrong, with p_symptom_missing fixed at 0.2
+  wrong_sweep_missing: 0.2
+  missing_rates: [0.0, 0.2, 0.5, 0.8, 1.0]           # p_symptom_missing, with p_symptom_wrong fixed at 0.15
+  missing_sweep_wrong: 0.15
+  mismatch_seed: 0           # fixed seed for pairing each image with another class's note
+  reference: a0_image_only  # image-only model the fused models are compared with

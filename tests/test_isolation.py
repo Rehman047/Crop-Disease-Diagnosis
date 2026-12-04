@@ -11,7 +11,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TRAINING_SIDE = ["src/train.py", "src/model.py", "src/text.py", "src/metrics.py", "src/plots.py",
-                 "src/run_ablation.py", "src/data.py", "src/plan.py", "src/utils.py", "src/distill.py", "src/restore.py"]
+                 "src/run_ablation.py", "src/data.py", "src/plan.py", "src/utils.py", "src/distill.py", "src/restore.py",
+                 "src/quantize.py"]
 
 
 def _fresh_python(code: str) -> subprocess.CompletedProcess:
@@ -20,7 +21,7 @@ def _fresh_python(code: str) -> subprocess.CompletedProcess:
 
 class TestIsolation(unittest.TestCase):
     def test_training_entry_points_do_not_load_shifted_module(self):
-        r = _fresh_python("import sys, src.train, src.run_ablation, src.model, src.text, src.metrics, src.plan, src.distill, src.restore\n"
+        r = _fresh_python("import sys, src.train, src.run_ablation, src.model, src.text, src.metrics, src.plan, src.distill, src.restore, src.quantize\n"
                           "print('LOADED' if 'src.shifted' in sys.modules else 'CLEAN')")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("CLEAN", r.stdout, "src.shifted was imported by a training-side module")
