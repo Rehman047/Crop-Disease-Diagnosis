@@ -272,7 +272,9 @@ def print_group_report(cfg, group: str, experiments: list, control: str, budgets
     cols = [c for c in ["variant", "n_seeds", "val_macro_f1_mean", "id_macro_f1_mean", "id_macro_f1_std",
                         "id_high_cost_recall_mean", "id_ece_mean", "params_m", "cpu_latency_ms_mean",
                         "delta_id_macro_f1_vs_control", "verdict_id", "shifted_macro_f1_mean",
-                        "shifted_macro_f1_std", "delta_shifted_macro_f1_vs_control"] if c in tbl.columns]
+                        "shifted_macro_f1_std", "shifted_high_cost_recall_mean", "shifted_high_cost_recall_std",
+                        "shifted_ece_mean", "shifted_ece_std",
+                        "delta_shifted_macro_f1_vs_control"] if c in tbl.columns]
     print(f"\n=== {group} (control: {control}) ===")
     print(tbl[cols].to_string(index=False, float_format=lambda x: f"{x:.4f}"))
     cands = [dict(variant=r["variant"], val_macro_f1=r["val_macro_f1_mean"], params=r["params_m"] * 1e6,
