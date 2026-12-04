@@ -70,6 +70,9 @@ eval:
   ece_bins: 15
   latency_warmup: 10
   latency_runs: 50
+  # Smallest macro-F1 change that counts as a real difference in the `verdict_practical` column (Phase 3).
+  # ANALYSIS CHOICE made after seeing the Phase 2 results; it changes no stored number. 0.002 = 0.2 points of F1.
+  min_effect: 0.002
   # Project targets (from the brief). We REPORT the achieved value of each; missing one is a finding, not an error.
   targets: {high_cost_recall: 0.90, shifted_macro_f1: 0.75, params_m: 25, latency_ms: 100, ece: 0.10}
   # HIGH-COST CLASSES: PROPOSED DEFAULT, NOT SETTLED. Heuristic = fast-spreading blights, rusts and viral diseases.

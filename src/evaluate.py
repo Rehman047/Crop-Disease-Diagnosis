@@ -213,6 +213,18 @@ def group_table(cfg, experiments: list, control: str) -> pd.DataFrame:
                              "within noise (|delta| < control std)" if abs(delta) < c_id_std else
                              "better than control by more than control std" if delta > 0 else
                              "worse than control by more than control std")
+        # verdict_practical: ADDED AFTER SEEING the Phase 2 results (an analysis choice, not pre-registered).
+        # Phase 2 showed some deltas larger than the tiny control std but too small to matter in practice (ID macro F1
+        # is ~0.996 for every image model). A change counts only if it beats the noise AND is at least min_effect.
+        # verdict_id above is unchanged, so both readings stay visible side by side.
+        min_effect = cfg["eval"]["min_effect"]
+        row["min_effect"] = min_effect
+        row["verdict_practical"] = ("control" if exp == control else
+                                    "cannot judge: needs >= 2 seeds for the control" if c_id_std != c_id_std else
+                                    "within noise / below practical size"
+                                    if not (abs(delta) > c_id_std and abs(delta) >= min_effect) else
+                                    "better than control (beyond noise and practical size)" if delta > 0 else
+                                    "worse than control (beyond noise and practical size)")
         if all("shifted_test" in r for r in runs):
             sh = _ms([r["shifted_test"]["macro_f1"] for r in runs])
             shhc = _ms([r["shifted_test"]["high_cost_macro_recall"] for r in runs])
@@ -271,7 +283,8 @@ def print_group_report(cfg, group: str, experiments: list, control: str, budgets
     write_group_outputs(cfg, group, tbl, control)
     cols = [c for c in ["variant", "n_seeds", "val_macro_f1_mean", "id_macro_f1_mean", "id_macro_f1_std",
                         "id_high_cost_recall_mean", "id_ece_mean", "params_m", "cpu_latency_ms_mean",
-                        "delta_id_macro_f1_vs_control", "verdict_id", "shifted_macro_f1_mean",
+                        "delta_id_macro_f1_vs_control", "verdict_id", "verdict_practical",
+                        "shifted_macro_f1_mean",
                         "shifted_macro_f1_std", "shifted_high_cost_recall_mean", "shifted_high_cost_recall_std",
                         "shifted_ece_mean", "shifted_ece_std",
                         "delta_shifted_macro_f1_vs_control"] if c in tbl.columns]
