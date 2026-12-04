@@ -1,0 +1,42 @@
+# PRE-REGISTERED operating-point rule (Phase 3). Committed BEFORE the code that applies it (src/operating_point.py)
+# and before any Phase 3 benchmark, INT8 or distillation number exists. The Phase 2 results were already known when
+# this was written; that is why the rule below uses only quantities that Phase 3 produces, and never a shifted score.
+#
+# THE RULE
+#   1. feasible   = designs with params <= params_m_max AND mean CPU latency (threads = 1, batch 1, from
+#                   results/efficiency/benchmark.csv) <= cpu_latency_ms_max
+#   2. best       = the feasible design with the highest mean ID-VALIDATION macro F1 (mean over seeds)
+#   3. candidates = feasible designs whose mean ID-validation macro F1 is within `tol` of `best`
+#                   (differences below tol are treated as ties: they are smaller than seed noise or the
+#                   smallest change we care about)
+#   4. winner     = the candidate with the lowest mean CPU latency (threads = 1); ties -> smaller on-disk size,
+#                   then the design listed first below.
+#
+# The rule may read ONLY: ID-validation macro F1, CPU latency, on-disk size, parameter count.
+# It must NEVER read ID-test numbers or any PlantDoc (shifted) number. tests/test_operating_point.py checks this.
+# The sensitivity table at other tol values is DESCRIPTIVE ONLY: it does not change the winner.
+
+operating_point:
+  params_m_max: 25            # project budget (same as eval.targets.params_m)
+  cpu_latency_ms_max: 100     # project budget (same as eval.targets.latency_ms)
+  latency_threads: 1          # the threads setting of benchmark.csv that the rule reads
+  selection_metric: id_val_macro_f1
+  tol: 0.002                  # 0.2 points of macro F1 (same size as eval.min_effect)
+  sensitivity_tols: [0, 0.001, 0.002, 0.005]
+  # Listing order = last tie-break. FP32 designs first (plan order), then distillation, then the INT8 versions.
+  designs:
+    - a0_image_only
+    - a1_text_only
+    - a1_image_text_crop_only
+    - a1_image_text_full
+    - a2_late
+    - a2_cross_attention
+    - a3_focal
+    - a3_ce_label_smoothing
+    - a4_mobilenet_v3_small
+    - a4_resnet18
+    - e1_distill_mobilenet
+    - q1_int8_a1_image_text_full
+    - q1_int8_a4_mobilenet_v3_small
+    - q1_int8_e1_distill_mobilenet
+    - q1_int8_a4_resnet18
