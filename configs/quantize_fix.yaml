@@ -1,0 +1,50 @@
+# PRE-REGISTERED INT8 repair protocol (Phase 4A). Registered 2026-12-05, before any repair code or diagnosis result exists.
+#
+# WHAT THIS DECIDES: how the INT8 collapse of the compact trunks (Phase 3: MobileNetV3-small F1 0.43, distilled MobileNet 0.39,
+# fused EfficientNet-B0 0.68; ResNet18 lost nothing) is diagnosed and repaired, and what counts as "repaired".
+# DATA IT MAY READ: ID-VALIDATION data of seed 42 for every decision (which level, which K); ID-TRAIN images for calibration
+# and for quantisation-aware fine-tuning. It must NEVER read ID-test or PlantDoc for any decision. After the setting is chosen
+# on seed 42 it is applied UNCHANGED to seeds 123 and 456, and ID-test metrics are only reported, never used to choose.
+# The Phase 3 q1_* results stay as they are: they are the documented failure. Repairs are saved as q2_int8_<source>.
+
+quantize_fix:
+  decision_seed: 42
+  apply_seeds: [123, 456]
+  # Order of work. The distilled MobileNet is attempted only if the MobileNet repair succeeded (same recipe, same trunk).
+  sources: [a4_mobilenet_v3_small, a1_image_text_full, e1_distill_mobilenet]
+  conditional_sources: {e1_distill_mobilenet: a4_mobilenet_v3_small}   # needs this source to have succeeded first
+  # The EfficientNet repair is dropped first if compute is short (see the compute budget in the task).
+
+  success:                                  # ALL must hold for a level to count as successful
+    mean_val_macro_f1_gap_max: 0.005        # mean INT8 val macro F1 over seeds >= FP32 source mean - 0.005
+    per_seed_val_macro_f1_gap_max: 0.01     # and no seed is more than 0.01 below its own FP32 source
+    smaller_size_than_fp32: true            # INT8 artifact < FP32 state dict
+    lower_cpu_latency_than_fp32: true       # 1 thread, batch 1, measured in the SAME session as the FP32 source
+  # The level is CHOSEN on seed 42 (val F1 gap <= per_seed_val_macro_f1_gap_max... see `choose_on_seed_42` below); the full
+  # three-seed criteria are then evaluated once. If the three-seed check fails, the repair is reported as FAILED:
+  # no further level is tried and the criteria are never loosened.
+  choose_on_seed_42: {val_macro_f1_gap_max: 0.005, smaller_size: true, lower_latency: true}
+
+  diagnosis:                                # L0, always run for every source, seed 42, ID-validation only
+    text_head_only: true                    # (a) quantise text encoder + head, trunk stays FP32
+    trunk_only: true                        # (b) quantise the trunk, text + head stay FP32
+    layer_snr_images: 256                   # (c) per-layer output error FP32 vs INT8 on 256 validation images
+    block_sensitivity_images: 1000          # (d) keep ONE trunk block FP32 at a time; val macro F1 on a fixed subset
+    subset_seed: 0                          # fixed seed for the validation subsets
+
+  ladder:                                   # tried in this order, each level ONCE, stop at the first success
+    L1:
+      observer: histogram                   # percentile-style clipping instead of min-max
+      weights: per_channel
+      calib_images: 2048                    # ID-train, eval transforms, calib_seed below
+    L2:                                     # keep the K most sensitive trunk blocks (from diagnosis d) in FP32
+      k_candidates: [1, 2, 3, 4, 6, 8]      # ascending; the SMALLEST K that succeeds is used (search budget: <= 6 trials)
+      inherits: L1                          # same observers / per-channel weights / calibration size as L1
+    L3:                                     # quantisation-aware fine-tuning; MobileNetV3-small only; skipped if L1 or L2 succeeded
+      sources: [a4_mobilenet_v3_small]
+      epochs_max: 2
+      lr: 0.00005
+      start_from: fp32_best_pt
+      selection: id_val_macro_f1            # checkpoint chosen on ID-validation macro F1
+  calib_seed: 0
+  backend: fbgemm
