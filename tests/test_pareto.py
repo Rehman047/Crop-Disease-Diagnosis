@@ -49,6 +49,26 @@ class TestDominance(unittest.TestCase):
         for c in ("front_f1_size_strict", "front_ece_latency_noise_aware", "front_recall_latency_strict"):
             self.assertIn(c, t.columns)
 
+    def test_non_viable_design_is_marked_and_never_on_the_front_or_a_dominator(self):
+        df = pd.DataFrame(dict(design=["good", "text_only"], strategy=["baseline"] * 2, f1_mean=[0.99, 0.55],
+                               f1_std=[0.001] * 2, cpu_ms=[30.0, 2.0], size_mb=[20.0, 1.0], hc_mean=[0.9, 0.5],
+                               ece_mean=[0.01, 0.2]))
+        t = pareto_table(df, 0.002).set_index("design")
+        self.assertFalse(t.loc["text_only", "is_on_front"])
+        self.assertIn("non-viable (clean ID F1 < 0.9)", t.loc["text_only", "reason"])
+        self.assertTrue(t.loc["good", "is_on_front"])                # the 2 ms non-viable design does not dominate it
+        self.assertEqual(t.loc["good", "dominated_by"], "")
+
+    def test_effectively_tied_needs_both_f1_and_latency_within_tolerance(self):
+        mk = lambda lat_b: pd.DataFrame(dict(design=["a", "b"], strategy=["baseline"] * 2, f1_mean=[0.9990, 0.9985],
+                                             f1_std=[0.001] * 2, cpu_ms=[30.0, lat_b], size_mb=[20.0] * 2,
+                                             hc_mean=[0.99] * 2, ece_mean=[0.01] * 2))
+        near = pareto_table(mk(29.0), 0.002).set_index("design")        # 0.0005 F1, 3.3% latency -> tied
+        self.assertIn("Effectively tied", near.loc["a", "reason"])
+        far = pareto_table(mk(15.0), 0.002).set_index("design")         # same F1 gap but half the latency -> not tied
+        self.assertNotIn("Effectively tied", far.loc["a", "reason"])
+        self.assertIn("Dominated by b", far.loc["a", "reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

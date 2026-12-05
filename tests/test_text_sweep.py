@@ -93,8 +93,8 @@ class TestFeatureShortcut(unittest.TestCase):
 
 
 class TestStatement(unittest.TestCase):
-    def rows(self, ys):
-        return pd.DataFrame(dict(model="m", kind="wrong", param=[0.0, 0.5, 1.0], macro_f1_mean=ys))
+    def rows(self, ys, std=0.0005):
+        return pd.DataFrame(dict(model="m", kind="wrong", param=[0.0, 0.5, 1.0], macro_f1_mean=ys, macro_f1_std=std))
 
     def test_crossing_is_interpolated_between_grid_points(self):
         r = crossing_statement(self.rows([0.99, 0.97, 0.90]), "m", "img", 0.95, 0.001)
@@ -104,6 +104,21 @@ class TestStatement(unittest.TestCase):
     def test_never_below_and_always_below(self):
         self.assertIsNone(crossing_statement(self.rows([0.99, 0.98, 0.97]), "m", "img", 0.90, 0.0)["crossing"])
         self.assertEqual(crossing_statement(self.rows([0.8, 0.7, 0.6]), "m", "img", 0.90, 0.0)["crossing"], 0.0)
+
+    def test_a_gap_inside_the_noise_is_not_reported_as_a_crossing(self):
+        # 0.001 below the reference with std 0.002: not > 2 std, and below min_effect 0.002 -> "within noise"
+        r = crossing_statement(self.rows([0.99, 0.95, 0.949], std=0.002), "m", "img", 0.95, 0.002)
+        self.assertIsNone(r["crossing"])
+        self.assertIn("within noise", r["text"])
+        # a big gap but huge std is also noise
+        self.assertIsNone(crossing_statement(self.rows([0.99, 0.97, 0.90], std=0.05), "m", "img", 0.95, 0.001)["crossing"])
+        # a tiny std but a gap smaller than min_effect is noise too
+        self.assertIsNone(crossing_statement(self.rows([0.99, 0.951, 0.9495], std=0.0001), "m", "img", 0.95, 0.0)["crossing"])
+
+    def test_a_clear_gap_is_still_reported_with_the_real_bracket(self):
+        r = crossing_statement(self.rows([0.99, 0.96, 0.90]), "m", "img", 0.95, 0.0005)
+        self.assertIsNotNone(r["crossing"])
+        self.assertGreater(r["crossing"], 0.5)
 
 
 if __name__ == "__main__":

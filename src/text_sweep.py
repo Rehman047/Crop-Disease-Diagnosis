@@ -164,25 +164,39 @@ def run_model_seed(exp, cfg, seed, bundle, conds, device) -> list:
     return rows
 
 
-def crossing_statement(summary: pd.DataFrame, model: str, ref_name: str, ref_mean: float, ref_std: float) -> dict:
+def crossing_statement(summary: pd.DataFrame, model: str, ref_name: str, ref_mean: float, ref_std: float,
+                       min_effect: float = 0.002) -> dict:
     """Wrong-symptom rate at which `model` drops below the image-only reference, from the measured grid.
 
-    Linear interpolation between the last grid point at/above the reference and the first one below it. The
-    estimate is only as fine as the grid (so it is stated together with the bracket)."""
+    A crossing is REPORTED only when the model is below the reference by more than twice the combined std (model and
+    reference, over seeds) AND by at least `min_effect` (eval.min_effect): the same "beats the noise and is big enough" rule
+    the tables use. Otherwise the statement says "within noise" and `crossing` is None. WHY: with three seeds a gap of
+    0.001 is not evidence of anything, and a crossing "found" inside the noise would be a story told about a number.
+    The estimate is a linear interpolation, so it is only as fine as the grid (it is stated together with the bracket).
+    """
     s = summary[(summary["model"] == model) & (summary["kind"] == "wrong")].sort_values("param")
     x, y = s["param"].to_numpy(float), s["macro_f1_mean"].to_numpy(float)
-    below = np.flatnonzero(y < ref_mean)
-    if len(below) == 0:
-        text = (f"{model}: stays at or above {ref_name} (mean macro F1 {ref_mean:.4f}) at every tested wrong-symptom "
-                f"rate up to {x[-1]:.2f} (lowest value {y.min():.4f}).")
+    sd = s["macro_f1_std"].to_numpy(float) if "macro_f1_std" in s else np.zeros(len(s))
+    sd = np.nan_to_num(sd)
+    gap, noise = ref_mean - y, np.sqrt(sd ** 2 + float(np.nan_to_num(ref_std)) ** 2)
+    real = np.flatnonzero((gap > 2 * noise) & (gap >= min_effect))        # clearly below the reference
+    if len(real) == 0:
+        worst = int(np.argmin(y))
+        text = (f"{model}: no crossing below {ref_name} (mean macro F1 {ref_mean:.4f}) is distinguishable from noise at any "
+                f"tested wrong-symptom rate up to {x[-1]:.2f} (lowest value {y[worst]:.4f}, gap {gap[worst]:+.4f}; needs "
+                f"> 2 std = {2 * noise[worst]:.4f} and >= {min_effect}): within noise.")
         return dict(model=model, crossing=None, text=text)
-    k = below[0]
-    if k == 0:
+    k = int(real[0])
+    above = np.flatnonzero(y[:k] >= ref_mean)
+    if len(above) == 0:
         text = f"{model}: is already below {ref_name} ({ref_mean:.4f}) with no wrong symptoms ({y[0]:.4f})."
         return dict(model=model, crossing=0.0, text=text)
-    est = x[k - 1] + (y[k - 1] - ref_mean) / (y[k - 1] - y[k]) * (x[k] - x[k - 1])
+    a = int(above[-1])                                                   # last grid point still at/above the reference
+    b = a + 1
+    est = x[a] + (y[a] - ref_mean) / (y[a] - y[b]) * (x[b] - x[a])
     text = (f"{model}: drops below {ref_name} (mean macro F1 {ref_mean:.4f}, std {ref_std:.4f}) between wrong-symptom "
-            f"rates {x[k - 1]:.2f} and {x[k]:.2f}; linear interpolation puts the crossing near {est:.2f}.")
+            f"rates {x[a]:.2f} and {x[b]:.2f}; linear interpolation puts the crossing near {est:.2f} "
+            f"(clearly below by {x[k]:.2f}: gap {gap[k]:+.4f} > 2 std and >= {min_effect}).")
     return dict(model=model, crossing=float(est), text=text)
 
 
@@ -275,7 +289,8 @@ def run(plan, eff, base, smoke=False, previous_results=None, winner_source=None,
     ref_row = summary[summary["model"] == ref_name].iloc[0]
     ref = dict(name=ref_name, macro_f1=ref_row["macro_f1_mean"], high_cost_recall=ref_row["high_cost_recall_mean"],
                ece=ref_row["ece_mean"])
-    statements = [crossing_statement(summary, m, ref_name, ref["macro_f1"], ref_row["macro_f1_std"])
+    statements = [crossing_statement(summary, m, ref_name, ref["macro_f1"], ref_row["macro_f1_std"],
+                                    probe["eval"]["min_effect"])
                   for m in names if m != ref_name]
     (out / "text_sweep_statements.txt").write_text("\n".join(s["text"] for s in statements) + "\n")
     (out / "text_sweep_statements.json").write_text(json.dumps(statements, indent=2))
