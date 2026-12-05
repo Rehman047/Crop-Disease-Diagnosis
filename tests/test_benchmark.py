@@ -35,9 +35,12 @@ class TestBenchmark(unittest.TestCase):
     def test_design_list_matches_the_pre_registered_operating_point_designs(self):
         eff = load_efficiency(str(ROOT / "configs" / "efficiency.yaml"))
         names = [d["name"] for d in design_list(PLAN, eff)]
-        reg = yaml.safe_load(open(ROOT / "configs" / "operating_point.yaml"))["operating_point"]["designs"]
-        self.assertEqual(names, reg)
-        self.assertEqual(len(names), 15)
+        v1 = yaml.safe_load(open(ROOT / "configs" / "operating_point.yaml"))["operating_point"]["designs"]
+        v2 = yaml.safe_load(open(ROOT / "configs" / "operating_point_v2.yaml"))["operating_point_v2"]["designs"]
+        self.assertEqual(len(v1), 15)
+        self.assertEqual([n for n in names if n in v1], v1)                # v1: the Phase 3 designs, same order, unchanged
+        self.assertEqual(names, v2)                                        # v2: every design, in its pre-registered order
+        self.assertEqual(len(names), 21)
 
     def test_environment_block_has_the_required_fields(self):
         env = environment()

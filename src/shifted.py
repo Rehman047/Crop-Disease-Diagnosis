@@ -18,7 +18,7 @@ import torch
 from PIL import Image
 
 from .data import LeafDataset, _loader, build_transforms, plantdoc_class_folders, prepare_data
-from .evaluate import full_metrics, load_checkpoint, predict
+from .evaluate import full_metrics, load_checkpoint, predict, save_logits
 from .metrics import resolve_high_cost
 from .text import TextSource, write_audit_csv
 from .utils import config_hash, get_device, git_commit, load_json, results_dir, run_dir, save_json
@@ -117,7 +117,11 @@ def score_shifted(model, ckpt_path, cfg, bundle, seed: int, selected_on, reason=
                                  reason=reason or ""))
     pred = predict(model, loader, device or get_device())
     hc = resolve_high_cost(cfg, bundle.class_names)
-    return full_metrics(pred, bundle.class_names, hc, cfg["eval"]["ece_bins"], run_dir(cfg, seed), "shifted")
+    out = run_dir(cfg, seed)
+    # Keep the raw logits of this ONE scoring: temperature scaling / rejection analyses (Prompt 4B) reuse them, so the
+    # shifted set is never scored a second time just to get probabilities again.
+    save_logits(pred, df["path"], out, "shifted")
+    return full_metrics(pred, bundle.class_names, hc, cfg["eval"]["ece_bins"], out, "shifted")
 
 
 def evaluate_shifted(model, ckpt_path, cfg, bundle, seed: int, reason=None) -> dict:
@@ -154,10 +158,10 @@ def add_shifted_to_run(cfg, seed: int, bundle, reason=None) -> dict:
     return metrics
 
 
-def add_shifted_to_int8_run(src_cfg, source: str, seed: int, bundle, eff: dict, reason=None) -> dict:
-    """Score one INT8 model (q1_int8_<source>, seed) on the shifted set, through the same guard and log."""
+def add_shifted_to_int8_run(src_cfg, source: str, seed: int, bundle, eff: dict, reason=None, prefix: str = "q1") -> dict:
+    """Score one INT8 model (<prefix>_int8_<source>, seed) on the shifted set, through the same guard and log."""
     from .quantize import ARTIFACT, load_int8, quantized_config     # lazy: only the scoring entry point needs it
-    cfg = quantized_config(src_cfg, source, eff)
+    cfg = quantized_config(src_cfg, source, eff, prefix)
     out = run_dir(cfg, seed)
     metrics = load_json(out / "metrics.json")
     if "shifted_test" in metrics and not reason:
@@ -183,36 +187,87 @@ def planned_new_scorings(plan, eff, base, seeds, smoke, previous_results, source
     return [("e1_distill_mobilenet", None, sd) for sd in seeds] + [(q_name(s), s, sd) for s in sources for sd in seeds]
 
 
-def score_new_designs(base, plan_path, eff_path, seeds, smoke, previous_results, sources, execute: bool) -> None:
-    """Score the 15 new runs ONCE each. Prints the guard state first; without `execute` it changes nothing."""
+SCORING_PATH = "configs/scoring.yaml"
+
+
+def parse_design(name: str):
+    """'q2_int8_a4_x' -> ('q2', 'a4_x'); anything else is an FP32 experiment -> (None, name)."""
+    for prefix in ("q1", "q2"):
+        if name.startswith(f"{prefix}_int8_"):
+            return prefix, name[len(f"{prefix}_int8_"):]
+    return None, name
+
+
+def planned_scorings(plan, eff, scoring, base, seeds, smoke, previous_results, only=None) -> tuple:
+    """(to_consider, skipped): what the ONE-TIME Phase 4A scoring covers.
+
+    to_consider = [(design name, seed)] in a fixed order: the FP32 designs, the INT8 designs, then every q2 design whose
+    repair met the criteria (quantize_fix_report.json). skipped = [(design name, reason)] from the config.
+    `only` restricts the plan to the named designs; a name that is not in the plan (or is in the skip list) is an error,
+    so a typo can never widen the scoring.
+    """
+    from .plan import experiment_config
+    from .quantize import q_name
+    cfg0 = experiment_config(base, plan, scoring["fp32_designs"][0], smoke, previous_results, pretrained=False)
+    seeds = seeds or cfg0["seeds"]
+    report = results_dir(cfg0) / "efficiency" / "quantize_fix_report.json"
+    q2 = []
+    if report.exists():
+        q2 = [q_name(src, "q2") for src, e in load_json(report).items() if e.get("judgement", {}).get("success")]
+    names = list(scoring["fp32_designs"]) + list(scoring["int8_designs"]) + q2
+    skipped = list(scoring["skip"].items())
+    if only:
+        bad = [n for n in only if n not in names]
+        if bad:
+            why = {n: r for n, r in skipped}
+            raise SystemExit("--only names that are not in the scoring plan: " +
+                             "; ".join(f"{n} ({why.get(n, 'unknown design')})" for n in bad))
+        names = [n for n in names if n in only]
+    return [(n, sd) for n in names for sd in seeds], skipped
+
+
+def score_new_designs(base, plan_path, eff_path, seeds, smoke, previous_results, only, execute: bool,
+                      scoring_path: str = SCORING_PATH) -> None:
+    """ONE-TIME scoring of the new designs. Prints the guard state and the expected log size first; without `execute`
+    it changes nothing (not even a folder). Each (experiment, seed) is scored at most once, through the guard."""
+    import yaml
     from .plan import experiment_config, load_plan
     from .quantize import load_efficiency
     plan, eff = load_plan(plan_path), load_efficiency(eff_path)
-    planned = planned_new_scorings(plan, eff, base, seeds, smoke, previous_results, sources)
-    cfg0 = experiment_config(base, plan, "e1_distill_mobilenet", smoke, previous_results, pretrained=False)
+    with open(scoring_path) as f:
+        scoring = yaml.safe_load(f)["scoring"]
+    planned, skipped = planned_scorings(plan, eff, scoring, base, seeds, smoke, previous_results, only)
+    cfg0 = experiment_config(base, plan, scoring["fp32_designs"][0], smoke, previous_results, pretrained=False)
     log = _read_access_logs(cfg0)
     before = len(pd.read_csv(results_dir(cfg0) / ACCESS_LOG)) if (results_dir(cfg0) / ACCESS_LOG).exists() else 0
     print(f"Access log lines before: {before} (guard also reads {len(log)} line(s) from local + previous results)")
     rows, todo = [], []
-    for exp, src, sd in planned:
-        done = ((log["experiment"] == exp) & (log["seed"].astype(str) == str(sd))).any()
-        has = (results_dir(cfg0) / "runs" / exp / f"seed_{sd}" / "metrics.json").exists()   # no mkdir
+    for name, sd in planned:
+        prefix, src = parse_design(name)
+        done = ((log["experiment"] == name) & (log["seed"].astype(str) == str(sd))).any()
+        has = (results_dir(cfg0) / "runs" / name / f"seed_{sd}" / "metrics.json").exists()   # no mkdir
         status = "REFUSED: already in the log" if done else ("skipped: no ID metrics yet" if not has else "will score")
-        rows.append(dict(experiment=exp, seed=sd, status=status))
+        rows.append(dict(experiment=name, seed=sd, status=status))
         if status == "will score":
-            todo.append((exp, src, sd))
+            todo.append((name, sd))
     print(pd.DataFrame(rows).to_string(index=False))
+    print(f"Planned (experiment, seed) pairs: {len(planned)} | will score now: {len(todo)}")
     print(f"Expected log lines after scoring: {before + len(todo)}")
+    print("NOT scored (written to results/not_scored.csv when scoring runs):")
+    for n, why in skipped:
+        print(f"  {n}: {why}")
     if not execute:
         print("\nDRY RUN: nothing was scored. Re-run with --yes-score-once to score each pending run exactly once.")
         return
+    pd.DataFrame([dict(experiment=n, reason=r) for n, r in skipped]).to_csv(results_dir(cfg0) / "not_scored.csv", index=False)
     bundle = prepare_data(cfg0, verbose=False)
-    for exp, src, sd in todo:
-        if src is None:
-            add_shifted_to_run(experiment_config(base, plan, exp, smoke, previous_results, pretrained=False), sd, bundle)
+    for name, sd in todo:
+        prefix, src = parse_design(name)
+        if prefix is None:
+            add_shifted_to_run(experiment_config(base, plan, name, smoke, previous_results, pretrained=False), sd, bundle)
         else:
             add_shifted_to_int8_run(experiment_config(base, plan, src, smoke, previous_results, pretrained=False),
-                                    src, sd, bundle, eff)
+                                    src, sd, bundle, eff, prefix=prefix)
     after = len(pd.read_csv(results_dir(cfg0) / ACCESS_LOG))
     print(f"\nAccess log lines after: {after} (expected {before + len(todo)})")
 
@@ -293,15 +348,15 @@ if __name__ == "__main__":
     import argparse
     from .plan import BASE_PATH, PLAN_PATH
     from .quantize import EFFICIENCY_PATH
-    ap = argparse.ArgumentParser(description="Phase 3: score the NEW designs (e1 + INT8 copies) on PlantDoc, once each.")
+    ap = argparse.ArgumentParser(description="Score the new designs (scoring plan in configs/scoring.yaml) on PlantDoc, once each.")
     ap.add_argument("--score-new-designs", action="store_true", required=True)
     ap.add_argument("--yes-score-once", action="store_true", help="really score (otherwise a dry run that changes nothing)")
     ap.add_argument("--base", default=BASE_PATH)
     ap.add_argument("--plan", default=PLAN_PATH)
     ap.add_argument("--efficiency", default=EFFICIENCY_PATH)
     ap.add_argument("--seeds", type=int, nargs="*")
-    ap.add_argument("--sources", nargs="*", help="INT8 sources to score (default: all in configs/efficiency.yaml)")
+    ap.add_argument("--only", nargs="*", help="score only these designs (names from the plan; unknown names are an error)")
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--previous-results", default=None, help="folder whose shifted_access_log.csv is also honoured")
     a = ap.parse_args()
-    score_new_designs(a.base, a.plan, a.efficiency, a.seeds, a.smoke, a.previous_results, a.sources, a.yes_score_once)
+    score_new_designs(a.base, a.plan, a.efficiency, a.seeds, a.smoke, a.previous_results, a.only, a.yes_score_once)

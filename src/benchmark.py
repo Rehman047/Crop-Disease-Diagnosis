@@ -33,6 +33,8 @@ from .quantize import ARTIFACT, EFFICIENCY_PATH, fp32_state_dict_bytes, load_eff
 from .utils import results_dir, runs_root, save_json
 
 E1 = "e1_distill_mobilenet"
+ROBUST = ["r1a_photometric_image", "r1b_bgmix_image", "r2_bgmix_fused"]       # Phase 4A designs (group A5)
+Q2_SOURCES = ["a4_mobilenet_v3_small", "a1_image_text_full", "e1_distill_mobilenet"]  # configs/quantize_fix.yaml sources
 
 
 # ----------------------------------------------------------------------------------------------
@@ -41,9 +43,14 @@ E1 = "e1_distill_mobilenet"
 def design_list(plan: dict, eff: dict) -> list:
     """[{name, kind: 'fp32'|'int8', source, strategy}] in the listing order of configs/operating_point.yaml."""
     fp32 = experiments_to_run(plan, groups_to_run(plan, "all")) + [E1]
-    strategy = {"a4_mobilenet_v3_small": "smaller backbone", "a4_resnet18": "smaller backbone", E1: "distillation"}
+    fp32 += [e for e in ROBUST if e in plan["experiments"]]              # Phase 4A (group A5), absent from older plans
+    strategy = {"a4_mobilenet_v3_small": "smaller backbone", "a4_resnet18": "smaller backbone", E1: "distillation",
+                **{e: "robust training" for e in ROBUST}}
     out = [dict(name=e, kind="fp32", source=e, strategy=strategy.get(e, "baseline")) for e in fp32]
-    out += [dict(name=q_name(s), kind="int8", source=s, strategy="INT8") for s in eff["quantize"]["sources"]]
+    out += [dict(name=q_name(s), kind="int8", source=s, strategy="INT8", prefix="q1") for s in eff["quantize"]["sources"]]
+    # q2 = the Phase 4A repair. Designs whose files do not exist (failed or conditional repairs) are skipped by the
+    # benchmark like any other missing design.
+    out += [dict(name=q_name(s, "q2"), kind="int8", source=s, strategy="INT8", prefix="q2") for s in Q2_SOURCES]
     return out
 
 
@@ -119,7 +126,7 @@ def load_design(design: dict, cfg: dict, eff: dict, seed: int):
     params, fp32_bytes = count_parameters(fp32)["total"], fp32_state_dict_bytes(fp32)
     if design["kind"] == "fp32":
         return fp32, fp32_bytes, params, fp32_bytes, None
-    q_cfg = quantized_config(src_cfg, design["source"], eff)
+    q_cfg = quantized_config(src_cfg, design["source"], eff, design.get("prefix", "q1"))
     art = runs_root(q_cfg) / f"seed_{seed}" / ARTIFACT
     if not art.exists():
         raise FileNotFoundError(art)

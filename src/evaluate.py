@@ -6,6 +6,7 @@ functions that need it, so importing this module (as run_ablation.py does) never
 """
 import argparse
 import copy
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -26,14 +27,25 @@ from .utils import (config_hash, get_device, load_config, load_json, merge_into_
 def predict(model, loader, device) -> dict:
     """Softmax probabilities, labels and predictions for a loader (works for every modality)."""
     model.eval()
-    probs, labels = [], []
+    probs, labels, raw = [], [], []
     for batch in loader:
         logits, _ = forward_batch(model, batch, device)
+        raw.append(logits.float().cpu())
         probs.append(torch.softmax(logits.float(), dim=1).cpu())
         labels.append(batch["label"])
     probs = torch.cat(probs).numpy()
     labels = torch.cat(labels).numpy()
-    return {"probs": probs, "labels": labels, "preds": probs.argmax(1)}
+    # `logits` is an additive key (Phase 4A): later steps (temperature scaling, rejection) need the raw scores.
+    return {"probs": probs, "labels": labels, "preds": probs.argmax(1), "logits": torch.cat(raw).numpy()}
+
+
+def save_logits(pred: dict, paths, out_dir, tag: str) -> None:
+    """Raw logits + labels + file paths of one evaluation (logits_<tag>.npz).
+
+    WHY: temperature scaling, rejection and OOD work (Prompt 4B) must reuse these scores and never re-score a data set.
+    """
+    np.savez_compressed(Path(out_dir) / f"logits_{tag}.npz", logits=pred["logits"], labels=pred["labels"],
+                        paths=np.asarray(list(paths)))
 
 
 def full_metrics(pred: dict, class_names, high_cost_idx, n_bins, out_dir, tag: str) -> dict:
@@ -73,6 +85,9 @@ def evaluate_id_run(cfg, seed: int, bundle=None) -> dict:
     hc = resolve_high_cost(cfg, bundle.class_names)
     pred = predict(model, make_loaders(bundle, cfg, seed)["test"], device)
     id_metrics = full_metrics(pred, bundle.class_names, hc, cfg["eval"]["ece_bins"], out, "id_test")
+    save_logits(pred, bundle.splits["test"]["path"], out, "id_test")
+    # ID-VALIDATION logits too (the split model selection and calibration are allowed to use); never PlantDoc here.
+    save_logits(predict(model, make_loaders(bundle, cfg, seed)["val"], device), bundle.splits["val"]["path"], out, "id_val")
 
     m, e = cfg["model"], cfg["eval"]
     uses_text = m.get("modality", "image") in ("text", "both")

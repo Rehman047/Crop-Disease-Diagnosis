@@ -12,6 +12,14 @@ Dominance, computed twice
                front would be drawn by differences that are noise.
 The same absolute tolerance is applied to recall and ECE (in their own units).
 
+Phase 4A additions
+  * a design whose clean ID macro F1 is below `pareto.viable_f1_min` (0.9) is marked "non-viable (clean ID F1 < 0.9)" and
+    left out of every front, and it never dominates anything (a model that cannot classify cannot be a trade-off);
+  * two designs are called "effectively tied" only when the F1 gap is below `pareto.tol_f1` AND the latency gap is below
+    `pareto.tie_latency_rel` (5 %), so a big latency difference is never hidden behind "same accuracy";
+  * one more figure: ID-VALIDATION distorted macro F1 vs 1-thread CPU latency (robustness to corruptions that were
+    never used for the test numbers above). It is a selection-side view: it reads validation data only.
+
 PlantDoc is handled separately and only DESCRIPTIVELY: its own figures, no dominance, never combined with the ID
 decision. Those figures are titled "reported once, NOT used for selection".
 
@@ -35,7 +43,7 @@ from .utils import results_dir
 # Categorical slots 1-4 of the reference palette, in a FIXED order per strategy (never by rank).
 # Marker SHAPE repeats the strategy, so colour is never the only cue.
 STRATEGY_STYLE = {"baseline": ("#257de0", "o"), "smaller backbone": ("#f47230", "s"),
-                  "distillation": ("#00b894", "D"), "INT8": ("#6a4ce2", "^")}
+                  "distillation": ("#00b894", "D"), "INT8": ("#6a4ce2", "^"), "robust training": ("#d6336c", "P")}
 
 
 # ----------------------------------------------------------------------------------------------
@@ -82,6 +90,9 @@ def collect(cfg, plan, eff, bench: pd.DataFrame) -> pd.DataFrame:
                    f1_mean=f1[0], f1_std=f1[1], hc_mean=hc[0], hc_std=hc[1], ece_mean=ece[0], ece_std=ece[1],
                    cpu_ms=b["cpu_ms_t1_mean"], cpu_ms_std=b["cpu_ms_t1_std"], size_mb=b["size_mb"],
                    params_m=b["params_m"])
+        dv = [r["val_distorted"]["macro_f1"] for r in runs if "val_distorted" in r]
+        if len(dv) == len(runs):                             # all seeds evaluated: ID-VALIDATION corrupted images
+            row["dval_f1_mean"], row["dval_f1_std"] = _ms(dv)
         sh = [r["shifted_test"] for r in runs if "shifted_test" in r]
         if sh:                                               # PlantDoc numbers are carried along but never ranked
             for k, name in (("macro_f1", "sh_f1"), ("high_cost_macro_recall", "sh_hc"), ("ece", "sh_ece")):
@@ -94,8 +105,19 @@ def collect(cfg, plan, eff, bench: pd.DataFrame) -> pd.DataFrame:
 # ----------------------------------------------------------------------------------------------
 # Table with plain-English reasons (built from the real numbers)
 # ----------------------------------------------------------------------------------------------
-def explain(df: pd.DataFrame, i: int, strict_dom: list, noise_dom: list, tol: float) -> str:
+NON_VIABLE = "non-viable (clean ID F1 < {:g})"
+
+
+def explain(df: pd.DataFrame, i: int, strict_dom: list, noise_dom: list, tol: float, tie_rel: float = 0.05,
+            viable_min: float = 0.9) -> str:
     r = df.iloc[i]
+    if r["f1_mean"] < viable_min:
+        return NON_VIABLE.format(viable_min) + f": ID F1 {r['f1_mean']:.4f}; left out of the front."
+    for j in (noise_dom[i] or strict_dom[i]):                  # the dominator closest in quality, if it is effectively tied
+        o = df.iloc[j]
+        if abs(o["f1_mean"] - r["f1_mean"]) < tol and abs(o["cpu_ms"] - r["cpu_ms"]) / r["cpu_ms"] < tie_rel:
+            return (f"Effectively tied with {o['design']}: F1 differs by {o['f1_mean'] - r['f1_mean']:+.4f} (< {tol}) and "
+                    f"latency by {100 * (o['cpu_ms'] - r['cpu_ms']) / r['cpu_ms']:+.1f}% (< {100 * tie_rel:.0f}%).")
     if noise_dom[i]:                                          # dominated even when ties are allowed
         j = min(noise_dom[i], key=lambda k: df.iloc[k]["cpu_ms"])
         o = df.iloc[j]
@@ -127,19 +149,42 @@ def view_points(df, view):
     return [((v if up else -v), cost) for v, cost in zip(df[q], df[c])]
 
 
-def pareto_table(df: pd.DataFrame, tol: float) -> pd.DataFrame:
+def viable_mask(df: pd.DataFrame, viable_min: float) -> list:
+    return [bool(v >= viable_min) for v in df["f1_mean"]]
+
+
+def dominators_viable(points: list, viable: list, tol: float) -> list:
+    """Like `dominators`, but a non-viable design neither dominates nor is listed: its own list is empty."""
+    idx = [i for i, v in enumerate(viable) if v]
+    sub = dominators([points[i] for i in idx], tol)
+    out = [[] for _ in points]
+    for k, i in enumerate(idx):
+        out[i] = [idx[j] for j in sub[k]]
+    return out
+
+
+def front_viable(points: list, viable: list, tol: float) -> list:
+    """Front membership among the viable designs only; non-viable designs are never on a front."""
+    d = dominators_viable(points, viable, tol)
+    return [bool(v and not d[i]) for i, v in enumerate(viable)]
+
+
+def pareto_table(df: pd.DataFrame, tol: float, viable_min: float = 0.9, tie_rel: float = 0.05) -> pd.DataFrame:
     """Primary dominance on (ID macro F1, CPU latency); the other three views add front-membership columns."""
-    pts = view_points(df, "f1_latency")
-    sd, nd = dominators(pts, 0.0), dominators(pts, tol)
+    pts, viable = view_points(df, "f1_latency"), viable_mask(df, viable_min)
+    sd, nd = dominators_viable(pts, viable, 0.0), dominators_viable(pts, viable, tol)
     out = pd.DataFrame(dict(design=df["design"], strategy=df["strategy"], f1_mean=df["f1_mean"], f1_std=df["f1_std"],
-                            cpu_ms=df["cpu_ms"], size_mb=df["size_mb"],
-                            is_on_front=[not x for x in sd], is_on_front_noise_aware=[not x for x in nd],
+                            cpu_ms=df["cpu_ms"], size_mb=df["size_mb"], viable=viable,
+                            is_on_front=[v and not x for v, x in zip(viable, sd)],
+                            is_on_front_noise_aware=[v and not x for v, x in zip(viable, nd)],
                             dominated_by=[", ".join(df.iloc[j]["design"] for j in x) for x in sd],
                             dominated_by_noise_aware=[", ".join(df.iloc[j]["design"] for j in x) for x in nd]))
+    if "dval_f1_mean" in df:
+        out["distorted_val_f1_mean"] = df["dval_f1_mean"].values
     for v in ("recall_latency", "f1_size", "ece_latency"):
         p = view_points(df, v)
-        out[f"front_{v}_strict"], out[f"front_{v}_noise_aware"] = front_mask(p, 0.0), front_mask(p, tol)
-    out["reason"] = [explain(df, i, sd, nd, tol) for i in range(len(df))]
+        out[f"front_{v}_strict"], out[f"front_{v}_noise_aware"] = front_viable(p, viable, 0.0), front_viable(p, viable, tol)
+    out["reason"] = [explain(df, i, sd, nd, tol, tie_rel, viable_min) for i in range(len(df))]
     return out
 
 
@@ -156,7 +201,7 @@ def to_markdown(df: pd.DataFrame) -> str:
 # Figures
 # ----------------------------------------------------------------------------------------------
 def short(name: str) -> str:
-    return name.replace("q1_int8_", "int8 ").replace("a4_", "").replace("a1_image_text_full", "fused B0").replace(
+    return name.replace("q1_int8_", "int8 ").replace("q2_int8_", "int8 v2 ").replace("a4_", "").replace("a1_image_text_full", "fused B0").replace(
         "a0_image_only", "image only").replace("_", " ")
 
 
@@ -195,7 +240,7 @@ def scatter(df, xcol, xerr, ycol, yerr, xlabel, ylabel, title, path, strict=None
     plt.close(fig)
 
 
-def id_figures(df, table, out, tol):
+def id_figures(df, table, out, tol, viable_min: float = 0.9):
     """The four ID figures. 'Front' for a view is computed on that view's own axes."""
     specs = [("f1_latency", "cpu_ms", "cpu_ms_std", "f1_mean", "f1_std", "CPU latency, batch 1, 1 thread (ms)",
               "ID test macro F1", "ID macro F1 vs CPU latency"),
@@ -208,10 +253,27 @@ def id_figures(df, table, out, tol):
     for view, x, xe, y, ye, xl, yl, title in specs:
         d = df.copy()
         d["_zero"] = 0.0
-        strict, noise = front_mask(view_points(df, view), 0.0), front_mask(view_points(df, view), tol)
+        viable = viable_mask(df, viable_min)
+        strict = front_viable(view_points(df, view), viable, 0.0)
+        noise = front_viable(view_points(df, view), viable, tol)
         scatter(d, x, xe or "_zero", y, ye, xl, yl, f"{title} (mean +/- std over seeds; ID test set)",
                 out / f"pareto_id_{view}.png", strict, noise,
                 note=f"Latency and size from one benchmark session. Tie tolerance {tol}. Error bars: std over seeds (x: std over timing repeats).")
+
+
+def distorted_figure(df, out, tol, viable_min: float = 0.9):
+    """ID-VALIDATION distorted macro F1 vs 1-thread CPU latency. Validation data only (no test, no PlantDoc)."""
+    if "dval_f1_mean" not in df or df["dval_f1_mean"].isna().all():
+        print("[distorted figure] no design has distorted-validation metrics yet: skipped.")
+        return
+    d = df[df["dval_f1_mean"].notna()].reset_index(drop=True)
+    pts = [(f, c) for f, c in zip(d["dval_f1_mean"], d["cpu_ms"])]
+    viable = viable_mask(d, viable_min)
+    scatter(d, "cpu_ms", "cpu_ms_std", "dval_f1_mean", "dval_f1_std", "CPU latency, batch 1, 1 thread (ms)",
+            "ID-VALIDATION macro F1 on distorted images",
+            "Robustness vs latency: distorted ID-validation macro F1 (mean +/- std over seeds)",
+            out / "pareto_distorted_val_f1_vs_latency.png", front_viable(pts, viable, 0.0), front_viable(pts, viable, tol),
+            note="Validation images, one fixed (corruption, severity 2-4) each; not test, not PlantDoc. Non-viable designs are not on the front.")
 
 
 def plantdoc_figures(df, out):
@@ -242,10 +304,12 @@ def run(cfg, plan, eff) -> pd.DataFrame:
     df = collect(cfg, plan, eff, bench)
     if df.empty:
         raise RuntimeError("No design has both runs and a benchmark row.")
-    table = pareto_table(df, tol)
+    viable_min, tie_rel = eff["pareto"].get("viable_f1_min", 0.9), eff["pareto"].get("tie_latency_rel", 0.05)
+    table = pareto_table(df, tol, viable_min, tie_rel)
     table.to_csv(out / "pareto_table.csv", index=False)
     (out / "pareto_table.md").write_text(to_markdown(table) + "\n")
-    id_figures(df, table, out, tol)
+    id_figures(df, table, out, tol, viable_min)
+    distorted_figure(df, out, tol, viable_min)
     plantdoc_figures(df, out)
     print(table[["design", "strategy", "f1_mean", "cpu_ms", "size_mb", "is_on_front", "is_on_front_noise_aware"]]
           .to_string(index=False, float_format=lambda x: f"{x:.4f}"))

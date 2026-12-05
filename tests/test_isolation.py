@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parent.parent
 TRAINING_SIDE = ["src/train.py", "src/model.py", "src/text.py", "src/metrics.py", "src/plots.py",
                  "src/run_ablation.py", "src/data.py", "src/plan.py", "src/utils.py", "src/distill.py", "src/restore.py",
                  "src/quantize.py", "src/benchmark.py", "src/pareto.py",
-                 "src/operating_point.py", "src/text_sweep.py"]
+                 "src/operating_point.py", "src/text_sweep.py", "src/corruptions.py", "src/augment.py",
+                 "src/quantize_diagnose.py"]
 
 
 def _fresh_python(code: str) -> subprocess.CompletedProcess:

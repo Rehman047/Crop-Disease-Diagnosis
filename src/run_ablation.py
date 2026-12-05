@@ -120,6 +120,9 @@ def run_experiments(plan: dict, experiments: list, seeds=None, smoke=False, pret
             else:
                 train_one_seed(cfg, sd, bundle)
         evaluate_id_run(cfg, sd, bundle)
+        if "augment" in cfg:                  # Phase 4A: distorted-validation score of every new run (evaluation only)
+            from .corruptions import evaluate_distorted_run       # lazy: A1-A4 never load this
+            evaluate_distorted_run(cfg, sd, bundle, cfg["augment"]["settings"])
         secs = time.time() - t0
         durations.append(secs)
         finished.append((exp, sd, secs))
@@ -133,7 +136,7 @@ def run_experiments(plan: dict, experiments: list, seeds=None, smoke=False, pret
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Run ablation groups (ID evaluation only).")
-    ap.add_argument("--ablation", required=True, help="A1 | A2 | A3 | A4 | E1 | all   (all = A1-A4)")
+    ap.add_argument("--ablation", required=True, help="A1 | A2 | A3 | A4 | A5 | E1 | all   (all = A1-A4)")
     ap.add_argument("--plan", default=PLAN_PATH)
     ap.add_argument("--base", default=BASE_PATH)
     ap.add_argument("--seeds", type=int, nargs="*")

@@ -20,12 +20,12 @@ def make_run(reports: Path, ckpts: Path, exp: str, seed: int, ckpt_hash=None, ck
     """One fake run: reports side (config_used, train_summary, metrics) + checkpoint side (best.pt)."""
     h, f1 = f"hash_{exp}", 0.9 + seed / 1e5
     r = reports / "runs" / exp / f"seed_{seed}"
-    r.mkdir(parents=True)
+    r.mkdir(parents=True, exist_ok=True)
     (r / "config_used.json").write_text(json.dumps({"_config_hash": h}))
     (r / "train_summary.json").write_text(json.dumps({"best_val_macro_f1": f1}))
     (r / "metrics.json").write_text(json.dumps({"id_test": {"macro_f1": 0.99}}))
     c = ckpts / "runs" / exp / f"seed_{seed}"
-    c.mkdir(parents=True)
+    c.mkdir(parents=True, exist_ok=True)
     torch.save({"model_state": {"w": torch.zeros(2)}, "class_names": ["a", "b"], "config_hash": ckpt_hash or h,
                 "val_macro_f1": f1 if ckpt_f1 is None else ckpt_f1, "selected_on": "id_val_macro_f1"}, c / "best.pt")
 
@@ -82,6 +82,46 @@ class TestRestore(unittest.TestCase):
         r = restore(self.rep, [self.ck], self.out)
         self.assertFalse(r["ok"])
         self.assertEqual((self.out / "shifted_access_log.csv").read_text(), "different\n")
+
+    def make_int8(self, base: Path, exp: str, seed: int, src: str, src_hash: str, good: bool = True):
+        r = base / "runs" / exp / f"seed_{seed}"
+        r.mkdir(parents=True, exist_ok=True)
+        (r / "quantization.json").write_text(json.dumps({"source": src, "source_config_hash": src_hash}))
+        (r / "config_used.json").write_text(json.dumps({"_config_hash": "q"}))
+        (r / "metrics.json").write_text(json.dumps({"id_test": {"macro_f1": 0.99}}))
+        if good:
+            torch.jit.script(torch.nn.Linear(2, 2)).save(str(r / "int8_model.pt"))
+        else:
+            (r / "int8_model.pt").write_bytes(b"not a torchscript file")
+
+    def test_one_combined_dataset_with_int8_artifacts_and_efficiency_files(self):
+        """Phase 4A layout: reports, checkpoints and INT8 artifacts all live in ONE dataset."""
+        for s in (42, 123):
+            make_run(self.rep, self.rep, "exp_a", s)                   # best.pt next to its reports
+            self.make_int8(self.rep, "q1_int8_exp_a", s, "exp_a", "hash_exp_a")
+        (self.rep / "efficiency").mkdir()
+        (self.rep / "efficiency" / "benchmark.csv").write_text("design\n")
+        r = restore(self.rep, [self.rep], self.out, expect_checkpoints=2, expect_log_lines=2)   # same dir twice: fine
+        self.assertTrue(r["ok"], r["table"].to_string())
+        self.assertEqual((r["matched"], r["int8_found"], r["int8_matched"], r["efficiency_files"]), (2, 2, 2, 1))
+        self.assertTrue((self.out / "runs" / "q1_int8_exp_a" / "seed_42" / "int8_model.pt").exists())
+        self.assertTrue((self.out / "runs" / "exp_a" / "seed_123" / "best.pt").exists())
+
+    def test_wrong_counts_a_broken_artifact_and_a_wrong_source_are_failures(self):
+        make_run(self.rep, self.rep, "exp_a", 42)
+        self.make_int8(self.rep, "q1_int8_exp_a", 42, "exp_a", "hash_exp_a", good=False)
+        r = restore(self.rep, [self.rep], self.out)
+        self.assertFalse(r["ok"])                                                    # the artifact does not load
+        self.assertFalse((self.out / "runs" / "q1_int8_exp_a" / "seed_42" / "int8_model.pt").exists())
+        shutil.rmtree(self.out)
+        shutil.rmtree(self.rep / "runs" / "q1_int8_exp_a")
+        self.make_int8(self.rep, "q2_int8_exp_a", 42, "exp_a", "another_hash")       # recorded source hash does not match
+        self.assertFalse(restore(self.rep, [self.rep], self.out)["ok"])
+        shutil.rmtree(self.out)
+        shutil.rmtree(self.rep / "runs" / "q2_int8_exp_a")
+        r = restore(self.rep, [self.rep], self.out, expect_checkpoints=33)            # the count check
+        self.assertFalse(r["ok"])
+        self.assertIn("expected 33 verified checkpoints, got 1", r["problems"][0])
 
 
 if __name__ == "__main__":

@@ -20,6 +20,8 @@ benchmark:
 
 pareto:
   tol_f1: 0.002              # noise-aware dominance: macro-F1 differences below this count as a tie
+  viable_f1_min: 0.9         # Phase 4A: clean ID macro F1 below this = non-viable, never on a front
+  tie_latency_rel: 0.05      # Phase 4A: 'effectively tied' also needs latencies within this fraction
 
 text_sweep:
   seeds: null                # null = all seeds of each model

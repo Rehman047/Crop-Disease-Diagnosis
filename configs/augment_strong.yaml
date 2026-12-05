@@ -1,0 +1,61 @@
+# PRE-REGISTERED strong-augmentation and corruption settings (Phase 4A). Registered 2026-12-05.
+#
+# WHAT THIS DECIDES: (a) the strength and probability of every training augmentation of group A5 (r1a, r1b, r2),
+# (b) the definition of the 8 corruptions at 5 severity levels, (c) which corruptions training may use (`seen_types`) and
+# which are kept away from training (`heldout_types`), (d) how the DISTORTED VALIDATION SET is built.
+# All values are FIXED. There are no sweeps and nothing here is tuned on PlantDoc or on any test set.
+# DATA IT MAY READ: ID-TRAIN images (training, backgrounds), ID-VALIDATION images (distorted validation set, evaluation only).
+# Backgrounds come from PlantVillage TRAIN images or are procedural. No external data. PlantDoc and ID-test are never read.
+#
+# HONESTY NOTE: this is a second-round design, motivated by the lab-to-field gap seen in round one. Its hyperparameters are
+# fixed in advance, model choice uses ID data only, and round-two field results must be labelled as round two.
+
+corruptions:
+  # Training may use ONLY seen_types. heldout_types are never used to train, so Phase 4B can report generalisation to
+  # corruptions the model has never seen.
+  seen_types: [gaussian_blur, jpeg, low_light, occlusion, contrast_loss]
+  heldout_types: [motion_blur, gaussian_noise, color_shift]
+  # Parameter of each corruption at severity 1..5 (on the original ~256 px image, pixel values 0-255).
+  levels:
+    gaussian_blur: {sigma: [0.5, 1.0, 1.5, 2.5, 4.0]}
+    motion_blur:   {length: [3, 5, 7, 11, 15]}                       # line kernel, random angle (seeded)
+    low_light:     {gamma: [1.3, 1.6, 2.0, 2.5, 3.0], brightness: [0.8, 0.65, 0.5, 0.4, 0.3], noise_sigma: [2, 4, 6, 9, 12]}
+    jpeg:          {quality: [60, 45, 30, 18, 10]}
+    occlusion:     {area_fraction: [0.05, 0.10, 0.15, 0.25, 0.35]}   # share of the IMAGE covered by 1-3 grey rectangles
+    gaussian_noise: {sigma: [4, 8, 12, 18, 26]}
+    contrast_loss: {factor: [0.8, 0.65, 0.5, 0.35, 0.25]}            # blend towards the mean grey level
+    color_shift:   {magnitude: [8, 16, 24, 34, 45]}                  # per-channel additive shift, random signs (seeded)
+
+distorted_val:
+  # One fixed pseudo-random (type, severity) per ID-VALIDATION image, from sha1(path, seed). Same for every model.
+  # All 8 types are used (evaluation only: no model is trained on this set).
+  seed: 0
+  severities: [2, 3, 4]
+  types: all
+
+augment:                                 # training transform of A5
+  image_size_from_config: true           # output size = data.image_size
+  random_resized_crop: {scale: [0.35, 1.0], ratio: [0.75, 1.3333]}
+  hflip_p: 0.5
+  vflip_p: 0.5
+  rotation_deg: 30
+  color_jitter: {p: 0.8, brightness: 0.4, contrast: 0.4, saturation: 0.4, hue: 0.05}
+  # Corruption augmentation: each SEEN type is applied independently with its own probability; severity is uniform in 1..3.
+  corrupt:
+    severity_range: [1, 3]
+    p: {gaussian_blur: 0.3, jpeg: 0.3, low_light: 0.2, occlusion: 0.2, contrast_loss: 0.2}
+  random_erasing: {p: 0.25, scale: [0.02, 0.15], ratio: [0.3, 3.3]}   # on the normalised tensor, after the other steps
+
+background_replacement:                  # only for r1b and r2 (augment.background = true)
+  p: 0.5                                 # probability that a training image gets a new background
+  procedural_share: 0.4                  # share of new backgrounds that are procedural (gradients / textures)
+  # the rest: a random crop of ANOTHER TRAIN image, zoomed, rotated and blurred
+  zoom_range: [1.5, 3.0]
+  rotation_deg: 180
+  blur_radius: [2.0, 8.0]
+  leaf_mask_threshold: 10                # segmented pixel counts as leaf if its brightest channel is above this (0-255)
+  mask_feather_radius: 1.0               # soft edge so the pasted leaf has no hard halo
+  # Where the leaf masks are. PlantVillage ships `segmented/` next to `color/`: same photos, background removed (black).
+  segmented_dir_names: [segmented]       # sibling folder names of the colour folder to try
+  mask_name_suffixes: ["_final_masked", ""]   # file name of the mask = <stem><suffix>.<ext>, extension matched case-insensitively
+  coverage_min: 0.95                     # matched share of TRAIN images with a mask; below this the run STOPS and reports
