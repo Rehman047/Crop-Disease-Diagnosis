@@ -12,7 +12,8 @@ from .utils import apply_smoke_overrides, load_config
 
 PLAN_PATH = "configs/ablations.yaml"
 BASE_PATH = "configs/ablation_base.yaml"
-NEW_BLOCKS = ("distill",)
+NEW_BLOCKS = ("distill", "augment")
+AUGMENT_PATH = "configs/augment_strong.yaml"
 
 
 def load_plan(path: str = PLAN_PATH) -> dict:
@@ -24,6 +25,8 @@ def groups_to_run(plan: dict, which: str) -> list:
     """'all' -> every group in the priority order from the plan; otherwise the single named group."""
     if which == "all":
         return list(plan["priority"])
+    if which in plan.get("aliases", {}):
+        return list(plan["aliases"][which])                  # e.g. A5 -> [A5a, A5b]
     if which not in plan["groups"]:
         raise KeyError(f"Unknown ablation group {which!r}; choose one of {sorted(plan['groups'])} or 'all'")
     return [which]
@@ -56,6 +59,11 @@ def experiment_config(base_path: str, plan: dict, experiment: str, smoke: bool =
         overrides["model.pretrained"] = False
     cfg = load_config(base_path, overrides)
     cfg.update(copy.deepcopy(blocks))
+    if "augment" in cfg:
+        # Copy the PRE-REGISTERED strengths into the config, so config_used.json shows them and the config hash changes
+        # if they ever change. Experiments without an `augment` block are untouched (their hashes stay as they were).
+        with open(AUGMENT_PATH, "r") as f:
+            cfg["augment"]["settings"] = yaml.safe_load(f)
     if smoke:
         cfg = apply_smoke_overrides(cfg)
     return cfg

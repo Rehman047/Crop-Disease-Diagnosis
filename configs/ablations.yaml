@@ -65,6 +65,19 @@ experiments:
       temperature: 4.0
       alpha: 0.5
       teacher_experiment: null
+  # --- A5 strong augmentation (Phase 4A, second round). ONLY the augmentation differs from the control; strengths are in the
+  #     pre-registered configs/augment_strong.yaml. Checkpoint selection stays on CLEAN ID-validation macro F1.
+  r1a_photometric_image:            # control a0_image_only: strong photometric/geometric/corruption augmentation
+    model.modality: image
+    augment: {preset: strong, background: false}
+  r1b_bgmix_image:                  # control a0_image_only: same, plus leaf pasted onto new backgrounds
+    model.modality: image
+    augment: {preset: strong, background: true}
+  r2_bgmix_fused:                   # control a1_image_text_full: same transform as r1b, image + full note
+    model.modality: both
+    model.fusion: concat
+    text.mode: full
+    augment: {preset: strong, background: true}
 
 # Fused models the distillation teacher is chosen from (the student's own experiment is excluded: a model cannot
 # teach itself). Read only by src/distill.py.
@@ -86,3 +99,13 @@ groups:
   E1:                               # NOT in `priority`: --ablation all keeps meaning A1-A4 exactly as before
     control: a4_mobilenet_v3_small
     experiments: [a4_mobilenet_v3_small, e1_distill_mobilenet]
+  A5a:                              # NOT in `priority`: --ablation all keeps meaning A1-A4
+    control: a0_image_only
+    experiments: [a0_image_only, r1a_photometric_image, r1b_bgmix_image]
+  A5b:                              # the fused model has its own control
+    control: a1_image_text_full
+    experiments: [a1_image_text_full, r2_bgmix_fused]
+
+# `--ablation A5` means both A5 groups (r1a, r1b, r2 = 9 trainings x seeds), each reported against its own control.
+aliases:
+  A5: [A5a, A5b]

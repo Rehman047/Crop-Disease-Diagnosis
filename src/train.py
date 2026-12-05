@@ -136,6 +136,12 @@ def train_one_seed(cfg: dict, seed: int, bundle=None) -> dict:
           f"modality={cfg['model'].get('modality', 'image')} params={params['total'] / 1e6:.2f}M "
           f"train/val={len(loaders['train'].dataset)}/{len(loaders['val'].dataset)}")
 
+    # Phase 4A: runs with an `augment` block also log the macro F1 on the DISTORTED validation set each epoch, as an extra
+    # curve column for the report. It is NEVER used for checkpoint selection or early stopping (those stay on clean val).
+    dist_loader = None
+    if "augment" in cfg:
+        from .corruptions import distorted_val_loader
+        dist_loader = distorted_val_loader(bundle, cfg, cfg["augment"]["settings"], seed)
     best_f1, best_epoch, bad, curve = -1.0, -1, 0, []
     for epoch in range(1, t["epochs"] + 1):
         t0 = time.time()
@@ -144,8 +150,12 @@ def train_one_seed(cfg: dict, seed: int, bundle=None) -> dict:
         scheduler.step()
         curve.append(dict(epoch=epoch, train_loss=tr_loss, val_loss=val_loss, val_macro_f1=val_f1,
                           lr=optimizer.param_groups[0]["lr"], seconds=time.time() - t0))
-        print(f"  epoch {epoch:02d} train_loss {tr_loss:.4f} val_loss {val_loss:.4f} val_macro_F1 {val_f1:.4f} "
-              f"({curve[-1]['seconds']:.0f}s)")
+        extra = ""
+        if dist_loader is not None:
+            curve[-1]["val_distorted_macro_f1"] = validate(model, dist_loader, criterion, device)[1]
+            extra = f" distorted_val_F1 {curve[-1]['val_distorted_macro_f1']:.4f}"
+        print(f"  epoch {epoch:02d} train_loss {tr_loss:.4f} val_loss {val_loss:.4f} val_macro_F1 {val_f1:.4f}{extra} "
+              f"({time.time() - t0:.0f}s)")
         if val_f1 > best_f1:                                   # checkpoint selection on ID-val macro F1 ONLY
             best_f1, best_epoch, bad = val_f1, epoch, 0
             torch.save({"model_state": copy.deepcopy(model.state_dict()), "class_names": bundle.class_names,

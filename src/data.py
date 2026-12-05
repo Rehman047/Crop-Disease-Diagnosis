@@ -474,9 +474,12 @@ class LeafDataset(Dataset):
     to use. WHY: a text-only ablation then never decodes a single JPEG, which keeps it fast.
     `text` is a callable (crop, condition, path) -> (ids, mask, info) from text.TextSource, or None.
     """
-    def __init__(self, df: pd.DataFrame, root, transform=None, text=None):
+    def __init__(self, df: pd.DataFrame, root, transform=None, text=None, pre_transform=None):
         self.df, self.root = df.reset_index(drop=True), Path(root)
         self.transform, self.text = transform, text
+        # Optional hook on the decoded PIL image BEFORE `transform`: pre_transform(img, relative_path) -> img.
+        # Phase 4A uses it for the deterministic distorted-validation set. None (the default) changes nothing.
+        self.pre_transform = pre_transform
 
     def __len__(self):
         return len(self.df)
@@ -485,6 +488,8 @@ class LeafDataset(Dataset):
         r = self.df.iloc[i]
         if self.transform is not None:
             img = Image.open(self.root / r["path"]).convert("RGB")   # PlantDoc contains RGBA/greyscale files
+            if self.pre_transform is not None:
+                img = self.pre_transform(img, r["path"])
             image = self.transform(img)
         else:
             image = torch.zeros(1)
@@ -518,7 +523,14 @@ def make_loaders(bundle: DataBundle, cfg, seed: int) -> dict:
     need_txt = modality in ("text", "both")
     out = {}
     for s, df in bundle.splits.items():
-        transform = build_transforms(size, train=(s == "train")) if need_img else None
+        transform, pre = (build_transforms(size, train=(s == "train")) if need_img else None), None
+        if s == "train" and need_img and "augment" in cfg:
+            # Phase 4A (group A5): strong augmentation, optionally with background replacement. Only the TRAIN split
+            # gets it; val and test keep the plain eval transform, so every model is evaluated identically.
+            from .augment import build_train_pipeline
+            pre, transform = build_train_pipeline(cfg["augment"]["settings"], size, cfg["augment"]["background"],
+                                                  bundle.pv_root, df["path"].tolist())
         text = TextSource(cfg["text"], bundle.mapping, train=(s == "train")) if need_txt else None
-        out[s] = _loader(LeafDataset(df, bundle.pv_root, transform, text), cfg, shuffle=(s == "train"), seed=seed)
+        out[s] = _loader(LeafDataset(df, bundle.pv_root, transform, text, pre_transform=pre), cfg,
+                         shuffle=(s == "train"), seed=seed)
     return out

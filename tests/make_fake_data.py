@@ -41,10 +41,22 @@ def _leaf(seed: int, cls_i: int, bg: int, size: int = 64) -> Image.Image:
     return im
 
 
-def make(out: Path, n_pv: int = 24, n_pd: int = 6, seed: int = 0) -> tuple:
-    """Create the folders under `out`. Returns (plantvillage_root, plantdoc_root)."""
+def _segmented(img: Image.Image, bg: int) -> Image.Image:
+    """Like PlantVillage's `segmented/` folder: the same photo with the background replaced by black."""
+    a = np.asarray(img).copy()
+    a[(a == bg).all(axis=2)] = 0
+    return Image.fromarray(a)
+
+
+def make(out: Path, n_pv: int = 24, n_pd: int = 6, seed: int = 0, masks: bool = True, mask_keep: float = 1.0) -> tuple:
+    """Create the folders under `out`. Returns (plantvillage_root, plantdoc_root).
+
+    masks=True also writes a sibling `segmented/` folder (`<stem>_final_masked.jpg`, black background), the way the real
+    PlantVillage ships it. mask_keep < 1 leaves some masks out, to test the coverage check.
+    """
     rng = np.random.RandomState(seed)
     pv_root = out / "plantvillage" / "color"
+    seg_root = out / "plantvillage" / "segmented"
     pd_root = out / "plantdoc"
     for i, (pv, _) in enumerate(PAIRS + [(p, None) for p in PV_ONLY]):
         d = pv_root / pv
@@ -55,6 +67,9 @@ def make(out: Path, n_pv: int = 24, n_pd: int = 6, seed: int = 0) -> tuple:
             if k % 2:
                 base = base.rotate(90)
             base.save(d / f"{k}.jpg")
+            if masks and (k % 10) / 10 < mask_keep:
+                (seg_root / pv).mkdir(parents=True, exist_ok=True)
+                _segmented(base, 240).save(seg_root / pv / f"{k}_final_masked.jpg")
     for split in ("train", "test"):
         for i, (_, pd_name) in enumerate(PAIRS + [(None, p) for p in PD_ONLY]):
             d = pd_root / split / pd_name
