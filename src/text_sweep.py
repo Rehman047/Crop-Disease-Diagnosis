@@ -176,6 +176,8 @@ def crossing_statement(summary: pd.DataFrame, model: str, ref_name: str, ref_mea
     """
     s = summary[(summary["model"] == model) & (summary["kind"] == "wrong")].sort_values("param")
     x, y = s["param"].to_numpy(float), s["macro_f1_mean"].to_numpy(float)
+    if len(x) == 0:                                                      # an image-only model has no wrong-symptom rows
+        return dict(model=model, crossing=None, text=f"{model}: has no wrong-symptom sweep rows (image-only model, or not evaluated).")
     sd = s["macro_f1_std"].to_numpy(float) if "macro_f1_std" in s else np.zeros(len(s))
     sd = np.nan_to_num(sd)
     gap, noise = ref_mean - y, np.sqrt(sd ** 2 + float(np.nan_to_num(ref_std)) ** 2)
