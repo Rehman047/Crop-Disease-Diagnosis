@@ -155,6 +155,9 @@ def config_hash(cfg: dict) -> str:
     training, eval, split settings) is included, so any real change gives a new hash.
     """
     relevant = {k: v for k, v in cfg.items() if k not in ("paths", "seeds")}
+    # eval.min_effect only changes how tables are READ (Phase 3 `verdict_practical`), never how a model is trained or
+    # scored. Leaving it out keeps the hashes of the Phase 1-2 runs identical to the ones already stored in results.
+    relevant["eval"] = {k: v for k, v in cfg.get("eval", {}).items() if k != "min_effect"}
     blob = json.dumps(relevant, sort_keys=True, default=str).encode()
     return hashlib.sha1(blob).hexdigest()[:10]
 

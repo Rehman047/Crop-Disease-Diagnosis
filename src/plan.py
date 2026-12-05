@@ -4,12 +4,15 @@ configs/ablations.yaml lists every experiment once, as dotted-key overrides on c
 A group (A1..A4) names its experiments and its control. An experiment shared by two groups (for example the
 default fused model, a1_image_text_full) is trained ONCE and reused, which keeps the compute budget honest.
 """
+import copy
+
 import yaml
 
 from .utils import apply_smoke_overrides, load_config
 
 PLAN_PATH = "configs/ablations.yaml"
 BASE_PATH = "configs/ablation_base.yaml"
+NEW_BLOCKS = ("distill",)
 
 
 def load_plan(path: str = PLAN_PATH) -> dict:
@@ -43,11 +46,16 @@ def experiment_config(base_path: str, plan: dict, experiment: str, smoke: bool =
         raise KeyError(f"Experiment {experiment!r} is not defined in the plan")
     overrides = dict(plan["experiments"][experiment] or {})
     overrides["experiment_name"] = experiment
+    # A whole new config block (Phase 3: `distill`) cannot be set by a dotted key, because dotted keys must already
+    # exist. Only the names in NEW_BLOCKS may be added this way, and only to the experiments that list them, so the
+    # config (and therefore the hash) of every Phase 2 experiment stays exactly as it was.
+    blocks = {k: overrides.pop(k) for k in NEW_BLOCKS if k in overrides}
     if previous_results:
         overrides["paths.previous_results"] = previous_results
     if not pretrained:
         overrides["model.pretrained"] = False
     cfg = load_config(base_path, overrides)
+    cfg.update(copy.deepcopy(blocks))
     if smoke:
         cfg = apply_smoke_overrides(cfg)
     return cfg

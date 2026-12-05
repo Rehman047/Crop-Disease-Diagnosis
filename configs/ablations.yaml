@@ -52,6 +52,23 @@ experiments:
     model.fusion: concat
     text.mode: full
     model.name: resnet18
+  # --- E1 distillation (Phase 3). The student is the a4_mobilenet_v3_small config; the ONLY change is the loss:
+  #     alpha * weighted CE + (1 - alpha) * T^2 * KL(teacher || student). T and alpha are fixed, not tuned.
+  #     teacher_experiment: null means "chosen by the select_best rule" (ID-validation macro F1 within budget; see
+  #     src/distill.py). Set a name only to override the rule on purpose.
+  e1_distill_mobilenet:
+    model.modality: both
+    model.fusion: concat
+    text.mode: full
+    model.name: mobilenet_v3_small
+    distill:
+      temperature: 4.0
+      alpha: 0.5
+      teacher_experiment: null
+
+# Fused models the distillation teacher is chosen from (the student's own experiment is excluded: a model cannot
+# teach itself). Read only by src/distill.py.
+teacher_candidates: [a1_image_text_full, a2_late, a2_cross_attention, a3_focal, a3_ce_label_smoothing, a4_resnet18]
 
 groups:
   A1:
@@ -66,3 +83,6 @@ groups:
   A4:
     control: a1_image_text_full
     experiments: [a1_image_text_full, a4_mobilenet_v3_small, a4_resnet18]
+  E1:                               # NOT in `priority`: --ablation all keeps meaning A1-A4 exactly as before
+    control: a4_mobilenet_v3_small
+    experiments: [a4_mobilenet_v3_small, e1_distill_mobilenet]

@@ -17,7 +17,7 @@ import pandas as pd
 import torch
 from PIL import Image
 
-from .data import LeafDataset, _loader, build_transforms, plantdoc_class_folders
+from .data import LeafDataset, _loader, build_transforms, plantdoc_class_folders, prepare_data
 from .evaluate import full_metrics, load_checkpoint, predict
 from .metrics import resolve_high_cost
 from .text import TextSource, write_audit_csv
@@ -94,10 +94,15 @@ def build_shifted_test(bundle, cfg, seed: int = 0):
 # ----------------------------------------------------------------------------------------------
 # Scoring
 # ----------------------------------------------------------------------------------------------
-def evaluate_shifted(model, ckpt_path, cfg, bundle, seed: int, reason=None) -> dict:
-    """Score the shifted set once (guarded and logged). Returns the shifted metrics dict."""
-    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    if ckpt.get("selected_on") != "id_val_macro_f1":
+def score_shifted(model, ckpt_path, cfg, bundle, seed: int, selected_on, reason=None, device=None) -> dict:
+    """Score the shifted set once for ANY model object (FP32 or INT8). Guarded and logged.
+
+    Both the FP32 and the INT8 paths go through this one function, so the guard, the log row (experiment, checkpoint
+    path, config hash, git commit) and the outputs (per-class CSV, reliability bins, plots) are identical.
+    `selected_on` is what the checkpoint's selection was based on; only ID-validation macro F1 is accepted.
+    `device`: INT8 models must run on the CPU even when a GPU exists.
+    """
+    if selected_on != "id_val_macro_f1":
         raise RuntimeError("Refusing to touch the shifted set: this checkpoint was not selected on ID validation macro F1.")
     check_shifted_once(cfg, seed, reason)
     df, loader = build_shifted_test(bundle, cfg, seed)
@@ -110,9 +115,26 @@ def evaluate_shifted(model, ckpt_path, cfg, bundle, seed: int, reason=None) -> d
                                  checkpoint=str(ckpt_path), seed=seed, experiment=cfg["experiment_name"],
                                  config_hash=config_hash(cfg), n_images=len(df), git_commit=git_commit(),
                                  reason=reason or ""))
-    pred = predict(model, loader, get_device())
+    pred = predict(model, loader, device or get_device())
     hc = resolve_high_cost(cfg, bundle.class_names)
     return full_metrics(pred, bundle.class_names, hc, cfg["eval"]["ece_bins"], run_dir(cfg, seed), "shifted")
+
+
+def evaluate_shifted(model, ckpt_path, cfg, bundle, seed: int, reason=None) -> dict:
+    """Score the shifted set once for a model loaded from a standard FP32 checkpoint (Phase 1-2 behaviour)."""
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    return score_shifted(model, ckpt_path, cfg, bundle, seed, ckpt.get("selected_on"), reason)
+
+
+def _store_shifted(metrics: dict, shifted: dict, reason, out) -> dict:
+    """Merge a shifted score into metrics.json, keeping a superseded score instead of overwriting it."""
+    if "shifted_test" in metrics:
+        metrics.setdefault("shifted_test_superseded", []).append(dict(metrics.pop("shifted_test"), reason=reason))
+    metrics["shifted_test"] = shifted
+    metrics["id_to_shifted_drop"] = {k: metrics["id_test"][k] - shifted[k]
+                                     for k in ("macro_f1", "macro_recall", "high_cost_macro_recall", "accuracy")}
+    save_json(metrics, out / "metrics.json")
+    return metrics
 
 
 def add_shifted_to_run(cfg, seed: int, bundle, reason=None) -> dict:
@@ -127,15 +149,72 @@ def add_shifted_to_run(cfg, seed: int, bundle, reason=None) -> dict:
         return metrics
     model, _ = load_checkpoint(cfg, out / "best.pt", bundle.num_classes, get_device())
     shifted = evaluate_shifted(model, out / "best.pt", cfg, bundle, seed, reason)
-    if "shifted_test" in metrics:                        # keep the superseded score, do not silently overwrite it
-        metrics.setdefault("shifted_test_superseded", []).append(
-            dict(metrics.pop("shifted_test"), reason=reason))
-    metrics["shifted_test"] = shifted
-    metrics["id_to_shifted_drop"] = {k: metrics["id_test"][k] - shifted[k]
-                                     for k in ("macro_f1", "macro_recall", "high_cost_macro_recall", "accuracy")}
-    save_json(metrics, out / "metrics.json")
+    metrics = _store_shifted(metrics, shifted, reason, out)
     print(f"[shifted] {cfg['experiment_name']} seed {seed}: macro-F1 {shifted['macro_f1']:.4f}")
     return metrics
+
+
+def add_shifted_to_int8_run(src_cfg, source: str, seed: int, bundle, eff: dict, reason=None) -> dict:
+    """Score one INT8 model (q1_int8_<source>, seed) on the shifted set, through the same guard and log."""
+    from .quantize import ARTIFACT, load_int8, quantized_config     # lazy: only the scoring entry point needs it
+    cfg = quantized_config(src_cfg, source, eff)
+    out = run_dir(cfg, seed)
+    metrics = load_json(out / "metrics.json")
+    if "shifted_test" in metrics and not reason:
+        print(f"[skip] {cfg['experiment_name']} seed {seed}: shifted set already scored (see metrics.json)")
+        return metrics
+    # The INT8 model inherits its selection from the FP32 source checkpoint (ID-val macro F1); read it from there.
+    src_ckpt = torch.load(load_json(out / "quantization.json")["source_checkpoint"], map_location="cpu",
+                          weights_only=True)
+    shifted = score_shifted(load_int8(out / ARTIFACT), out / ARTIFACT, cfg, bundle, seed,
+                            src_ckpt.get("selected_on"), reason, device=torch.device("cpu"))
+    metrics = _store_shifted(metrics, shifted, reason, out)
+    print(f"[shifted] {cfg['experiment_name']} seed {seed}: macro-F1 {shifted['macro_f1']:.4f}")
+    return metrics
+
+
+def planned_new_scorings(plan, eff, base, seeds, smoke, previous_results, sources=None) -> list:
+    """The (experiment, seed) pairs of the Phase 3 scoring: e1_distill_mobilenet and the INT8 copies. Nothing else."""
+    from .plan import experiment_config
+    from .quantize import q_name
+    sources = sources or eff["quantize"]["sources"]
+    cfg = experiment_config(base, plan, "e1_distill_mobilenet", smoke, previous_results, pretrained=False)
+    seeds = seeds or cfg["seeds"]
+    return [("e1_distill_mobilenet", None, sd) for sd in seeds] + [(q_name(s), s, sd) for s in sources for sd in seeds]
+
+
+def score_new_designs(base, plan_path, eff_path, seeds, smoke, previous_results, sources, execute: bool) -> None:
+    """Score the 15 new runs ONCE each. Prints the guard state first; without `execute` it changes nothing."""
+    from .plan import experiment_config, load_plan
+    from .quantize import load_efficiency
+    plan, eff = load_plan(plan_path), load_efficiency(eff_path)
+    planned = planned_new_scorings(plan, eff, base, seeds, smoke, previous_results, sources)
+    cfg0 = experiment_config(base, plan, "e1_distill_mobilenet", smoke, previous_results, pretrained=False)
+    log = _read_access_logs(cfg0)
+    before = len(pd.read_csv(results_dir(cfg0) / ACCESS_LOG)) if (results_dir(cfg0) / ACCESS_LOG).exists() else 0
+    print(f"Access log lines before: {before} (guard also reads {len(log)} line(s) from local + previous results)")
+    rows, todo = [], []
+    for exp, src, sd in planned:
+        done = ((log["experiment"] == exp) & (log["seed"].astype(str) == str(sd))).any()
+        has = (results_dir(cfg0) / "runs" / exp / f"seed_{sd}" / "metrics.json").exists()   # no mkdir
+        status = "REFUSED: already in the log" if done else ("skipped: no ID metrics yet" if not has else "will score")
+        rows.append(dict(experiment=exp, seed=sd, status=status))
+        if status == "will score":
+            todo.append((exp, src, sd))
+    print(pd.DataFrame(rows).to_string(index=False))
+    print(f"Expected log lines after scoring: {before + len(todo)}")
+    if not execute:
+        print("\nDRY RUN: nothing was scored. Re-run with --yes-score-once to score each pending run exactly once.")
+        return
+    bundle = prepare_data(cfg0, verbose=False)
+    for exp, src, sd in todo:
+        if src is None:
+            add_shifted_to_run(experiment_config(base, plan, exp, smoke, previous_results, pretrained=False), sd, bundle)
+        else:
+            add_shifted_to_int8_run(experiment_config(base, plan, src, smoke, previous_results, pretrained=False),
+                                    src, sd, bundle, eff)
+    after = len(pd.read_csv(results_dir(cfg0) / ACCESS_LOG))
+    print(f"\nAccess log lines after: {after} (expected {before + len(todo)})")
 
 
 # ----------------------------------------------------------------------------------------------
@@ -208,3 +287,21 @@ def plot_shift_grid(bundle, shifted_df: pd.DataFrame, cfg, n_classes=6, n_per_si
     fig.tight_layout()
     fig.savefig(rdir / "shift_grid.png", dpi=130)
     plt.close(fig)
+
+
+if __name__ == "__main__":
+    import argparse
+    from .plan import BASE_PATH, PLAN_PATH
+    from .quantize import EFFICIENCY_PATH
+    ap = argparse.ArgumentParser(description="Phase 3: score the NEW designs (e1 + INT8 copies) on PlantDoc, once each.")
+    ap.add_argument("--score-new-designs", action="store_true", required=True)
+    ap.add_argument("--yes-score-once", action="store_true", help="really score (otherwise a dry run that changes nothing)")
+    ap.add_argument("--base", default=BASE_PATH)
+    ap.add_argument("--plan", default=PLAN_PATH)
+    ap.add_argument("--efficiency", default=EFFICIENCY_PATH)
+    ap.add_argument("--seeds", type=int, nargs="*")
+    ap.add_argument("--sources", nargs="*", help="INT8 sources to score (default: all in configs/efficiency.yaml)")
+    ap.add_argument("--smoke", action="store_true")
+    ap.add_argument("--previous-results", default=None, help="folder whose shifted_access_log.csv is also honoured")
+    a = ap.parse_args()
+    score_new_designs(a.base, a.plan, a.efficiency, a.seeds, a.smoke, a.previous_results, a.sources, a.yes_score_once)

@@ -2,6 +2,7 @@
 
 Usage:
   python -m src.run_ablation --ablation A1            # one group, resumable
+  python -m src.run_ablation --ablation E1            # Phase 3 distillation (needs A1-A4 results first)
   python -m src.run_ablation --ablation all --smoke   # CPU pipeline check, writes results/smoke only
   python -m src.run_ablation --ablation A1 --profile   # also time data loading vs compute (50 batches)
 
@@ -101,7 +102,7 @@ def run_experiments(plan: dict, experiments: list, seeds=None, smoke=False, pret
     print(f"{len(pending)} pending run(s) of {len(experiments)} experiment(s) "
           f"({'smoke' if smoke else 'full'} protocol)")
 
-    finished, durations = [], []
+    finished, durations, decisions = [], [], {}
     for i, (exp, sd) in enumerate(pending, 1):
         cfg = experiment_config(base_path, plan, exp, smoke, previous_results, pretrained)
         t0 = time.time()
@@ -111,7 +112,13 @@ def run_experiments(plan: dict, experiments: list, seeds=None, smoke=False, pret
             profile_pipeline(cfg, bundle)
         out = run_dir(cfg, sd)
         if not ((out / "train_summary.json").exists() and (out / "best.pt").exists()):
-            train_one_seed(cfg, sd, bundle)
+            if "distill" in cfg:                  # Phase 3: same loop, different loss (src/distill.py)
+                from .distill import choose_teacher, distill_one_seed     # lazy: A1-A4 never load distill code
+                if exp not in decisions:          # choose the teacher ONCE per experiment, print the rule's table
+                    decisions[exp] = choose_teacher(cfg, plan, base_path, smoke, previous_results)
+                distill_one_seed(cfg, sd, bundle, decisions[exp])
+            else:
+                train_one_seed(cfg, sd, bundle)
         evaluate_id_run(cfg, sd, bundle)
         secs = time.time() - t0
         durations.append(secs)
@@ -126,7 +133,7 @@ def run_experiments(plan: dict, experiments: list, seeds=None, smoke=False, pret
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Run ablation groups (ID evaluation only).")
-    ap.add_argument("--ablation", required=True, help="A1 | A2 | A3 | A4 | all")
+    ap.add_argument("--ablation", required=True, help="A1 | A2 | A3 | A4 | E1 | all   (all = A1-A4)")
     ap.add_argument("--plan", default=PLAN_PATH)
     ap.add_argument("--base", default=BASE_PATH)
     ap.add_argument("--seeds", type=int, nargs="*")
