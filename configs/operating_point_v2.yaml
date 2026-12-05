@@ -1,0 +1,50 @@
+# PRE-REGISTERED operating-point rule v2 (Phase 4A). Registered 2026-12-05.
+#
+# WHY v2 EXISTS: v1 (configs/operating_point.yaml, unchanged and still reported) picked a0_image_only, and its winner flips
+# with the tolerance (the designs differ by about 6 validation images), because v1 only sees clean ID-validation F1 and so
+# cannot see robustness at all. v2 was ADDED AFTER SEEING v1's result. It was fixed before any distorted-validation number
+# existed: the distorted validation set had not been evaluated for any model when this file was committed.
+#
+# WHAT IT DECIDES: the single design to ship. DATA IT MAY READ (and nothing else): per design, mean over seeds of
+#   (1) clean ID-VALIDATION macro F1, (2) DISTORTED ID-VALIDATION macro F1 (src/corruptions.py), (3) 1-thread CPU latency and
+#   (4) size and (5) parameter count from the same-session benchmark.
+# It must NEVER read ID-test or PlantDoc numbers (tests change those and check that the winner stays).
+#
+# THE RULE
+#   1. feasible   = params <= params_m_max AND 1-thread CPU latency <= cpu_latency_ms_max
+#   2. keep       = feasible designs whose clean ID-val macro F1 >= (best feasible clean ID-val F1 - clean_margin)
+#   3. best_d     = the kept design with the highest mean DISTORTED-val macro F1
+#      candidates = kept designs within tol_d of best_d
+#   4. winner     = lowest 1-thread CPU latency among candidates; ties -> smaller size, then the design listed first.
+# The sensitivity table over tol_d is descriptive only.
+
+operating_point_v2:
+  params_m_max: 25
+  cpu_latency_ms_max: 100
+  latency_threads: 1
+  clean_margin: 0.005
+  tol_d: 0.005
+  sensitivity_tol_d: [0, 0.0025, 0.005, 0.01]
+  # Listing order = last tie-break: FP32 designs, distillation, robust-augmentation designs, then INT8 copies.
+  designs:
+    - a0_image_only
+    - a1_text_only
+    - a1_image_text_crop_only
+    - a1_image_text_full
+    - a2_late
+    - a2_cross_attention
+    - a3_focal
+    - a3_ce_label_smoothing
+    - a4_mobilenet_v3_small
+    - a4_resnet18
+    - e1_distill_mobilenet
+    - r1a_photometric_image
+    - r1b_bgmix_image
+    - r2_bgmix_fused
+    - q1_int8_a1_image_text_full
+    - q1_int8_a4_mobilenet_v3_small
+    - q1_int8_e1_distill_mobilenet
+    - q1_int8_a4_resnet18
+    - q2_int8_a4_mobilenet_v3_small
+    - q2_int8_a1_image_text_full
+    - q2_int8_e1_distill_mobilenet
