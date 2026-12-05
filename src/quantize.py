@@ -25,7 +25,6 @@ import hashlib
 import io
 import time
 from collections import Counter
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -38,7 +37,7 @@ from torch.ao.quantization.quantize_fx import convert_fx, prepare_fx
 from torch.utils.data import DataLoader
 
 from .data import LeafDataset, build_transforms, prepare_data, make_loaders
-from .evaluate import _ms, full_metrics, load_checkpoint, predict
+from .evaluate import _ms, full_metrics, load_checkpoint, predict, save_logits
 from .metrics import resolve_high_cost
 from .model import count_parameters, measure_latency
 from .plan import BASE_PATH, PLAN_PATH, experiment_config, load_plan
@@ -272,12 +271,6 @@ def quantized_config(src_cfg: dict, source: str, eff: dict, prefix: str = "q1", 
 def _is_done(cfg, seed) -> bool:
     f = run_dir(cfg, seed) / "metrics.json"
     return f.exists() and "id_test" in load_json(f)
-
-
-def save_logits(pred: dict, paths, out_dir, tag: str) -> None:
-    """Raw logits + labels + file paths of one evaluation, for later calibration / rejection work that must not re-score data."""
-    np.savez_compressed(Path(out_dir) / f"logits_{tag}.npz", logits=pred["logits"], labels=pred["labels"],
-                        paths=np.asarray(list(paths)))
 
 
 def make_int8(src_cfg: dict, source: str, seed: int, bundle, eff: dict, spec: QuantSpec = None, fp32=None, ckpt=None):
