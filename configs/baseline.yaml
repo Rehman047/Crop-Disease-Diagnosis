@@ -1,4 +1,4 @@
-# AgroSense - Phase 1 baseline (image-only EfficientNet-B0)
+# Phase 1 baseline (image-only EfficientNet-B0)
 # Every experiment is a config. Later ablations change a line here, not the code.
 
 experiment_name: baseline_image_only

@@ -1,1 +1,1 @@
-"""AgroSense source package (plain PyTorch, no hidden frameworks)."""
+"""Source package (plain PyTorch, no hidden frameworks)."""

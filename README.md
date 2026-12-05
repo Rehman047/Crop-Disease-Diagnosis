@@ -1,4 +1,4 @@
-# AgroSense: multimodal crop disease diagnosis (AI341 semester project)
+# Multimodal crop disease diagnosis (AI341 semester project)
 
 Question: does fusing a leaf photo with a short text note beat image-only classification, especially under
 domain shift (lab photos -> real field photos)?
