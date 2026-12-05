@@ -26,14 +26,16 @@ from .utils import (config_hash, get_device, load_config, load_json, merge_into_
 def predict(model, loader, device) -> dict:
     """Softmax probabilities, labels and predictions for a loader (works for every modality)."""
     model.eval()
-    probs, labels = [], []
+    probs, labels, raw = [], [], []
     for batch in loader:
         logits, _ = forward_batch(model, batch, device)
+        raw.append(logits.float().cpu())
         probs.append(torch.softmax(logits.float(), dim=1).cpu())
         labels.append(batch["label"])
     probs = torch.cat(probs).numpy()
     labels = torch.cat(labels).numpy()
-    return {"probs": probs, "labels": labels, "preds": probs.argmax(1)}
+    # `logits` is an additive key (Phase 4A): later steps (temperature scaling, rejection) need the raw scores.
+    return {"probs": probs, "labels": labels, "preds": probs.argmax(1), "logits": torch.cat(raw).numpy()}
 
 
 def full_metrics(pred: dict, class_names, high_cost_idx, n_bins, out_dir, tag: str) -> dict:
