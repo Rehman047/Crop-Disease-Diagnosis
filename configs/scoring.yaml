@@ -1,0 +1,17 @@
+# Which designs the ONE-TIME PlantDoc scoring of Phase 4A covers, and which it deliberately leaves out.
+# Committed before any Phase 4A scoring exists. This file never changes what is trained or scored by a model:
+# it only decides what `python -m src.shifted --score-new-designs` plans (dry run) and may execute (--yes-score-once).
+# Date: 2026-12-05.
+#
+# DEFAULT PLAN (each design x 3 seeds, each (experiment, seed) at most once through the access log):
+#   e1_distill_mobilenet, q1_int8_a4_resnet18, r1a_photometric_image, r1b_bgmix_image, r2_bgmix_fused,
+#   and every q2_int8_<source> whose repair met the pre-registered criteria (read from quantize_fix_report.json).
+# The 15 Phase 3 designs that are NOT listed above (the collapsed INT8 copies below) are not scored.
+
+scoring:
+  fp32_designs: [e1_distill_mobilenet, r1a_photometric_image, r1b_bgmix_image, r2_bgmix_fused]
+  int8_designs: [q1_int8_a4_resnet18]      # q2_* designs are added automatically when the repair succeeded
+  skip:                                    # (name -> reason); written to results/not_scored.csv
+    q1_int8_a1_image_text_full: "INT8 copy collapsed in Phase 3: a broken model is not a field-robustness result; see its q2 repair"
+    q1_int8_a4_mobilenet_v3_small: "INT8 copy collapsed in Phase 3: not scored; see its q2 repair"
+    q1_int8_e1_distill_mobilenet: "INT8 copy collapsed in Phase 3: not scored; see its q2 repair"
