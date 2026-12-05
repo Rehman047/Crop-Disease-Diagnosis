@@ -252,11 +252,11 @@ inputs. Add your uploaded Phase 1 results as a second input (see below).
 ```
 
 **Phase 2:**
-1. Upload your Phase 1 `results/` folder as a Kaggle dataset (for example `agrosense-phase1`). Add it as an input.
+1. Upload your Phase 1 `results/` folder as a Kaggle dataset (for example `phase1`). Add it as an input.
    It is read-only; the code copies the split and reads the control runs and the Phase 1 access log from it.
 2. Set the path, then run the notebook top to bottom, or run from the shell in this order:
 ```python
-PREV = "/kaggle/input/agrosense-phase1/results"    # folder that contains splits/, runs/, shifted_access_log.csv
+PREV = "/kaggle/input/phase1/results"    # folder that contains splits/, runs/, shifted_access_log.csv
 !python -m src.run_ablation --ablation A1 --previous-results {PREV} --profile   # core study, resumable
 !python -m src.run_ablation --ablation A2 --previous-results {PREV}
 !python -m src.run_ablation --ablation A3 --previous-results {PREV}
