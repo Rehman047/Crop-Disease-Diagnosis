@@ -223,6 +223,135 @@ def evaluate_distorted_run(cfg, seed: int, bundle, corr_cfg: dict, force: bool =
     return res
 
 
+# ----------------------------------------------------------------------------------------------
+# Phase 4B: extra operations and the HARD validation set (hval). Everything above is unchanged (a test locks its output).
+# ----------------------------------------------------------------------------------------------
+STRESS_PATH = "configs/stress.yaml"
+CALIBRATION_PATH = "configs/calibration.yaml"
+
+
+def defocus(img, sev, rng, levels):
+    """Disc blur (out-of-focus camera): a flat circular kernel of the given radius, per colour channel."""
+    from scipy.ndimage import convolve
+    r = _level(levels, "defocus", "radius", sev)
+    k = int(np.ceil(r))
+    yy, xx = np.mgrid[-k:k + 1, -k:k + 1]
+    disc = (xx ** 2 + yy ** 2 <= r ** 2).astype(np.float32)
+    disc /= disc.sum()
+    a = _to_array(img)
+    return _to_image(np.stack([convolve(a[..., c], disc, mode="reflect") for c in range(3)], axis=-1))
+
+
+def glare(img, sev, rng, levels):
+    """Overexposure / sun glare: a bright soft blob at a seeded position plus a global brightening (gamma < 1)."""
+    a = _to_array(img)
+    h, w = a.shape[:2]
+    cy, cx = rng.uniform(0.15, 0.85) * h, rng.uniform(0.15, 0.85) * w
+    r = _level(levels, "glare", "radius_frac", sev) * min(h, w)
+    yy, xx = np.mgrid[0:h, 0:w]
+    blob = np.exp(-((yy - cy) ** 2 + (xx - cx) ** 2) / (2 * (r / 2) ** 2))[..., None]
+    a = a + _level(levels, "glare", "intensity", sev) * 255.0 * blob
+    a = 255.0 * (np.clip(a, 0, 255) / 255.0) ** _level(levels, "glare", "gamma", sev)
+    return _to_image(a)
+
+
+def rotation_zoom(img, sev, rng, levels):
+    """Rotate by +-angle (seeded sign) and zoom into the centre, so no empty corners remain at moderate angles."""
+    ang = _level(levels, "rotation_zoom", "angle", sev) * (1 if rng.rand() < 0.5 else -1)
+    z = _level(levels, "rotation_zoom", "zoom", sev)
+    w, h = img.size
+    r = img.rotate(ang, resample=Image.BILINEAR)
+    cw, ch = int(round(w / z)), int(round(h / z))
+    x0, y0 = (w - cw) // 2, (h - ch) // 2
+    return r.crop((x0, y0, x0 + cw, y0 + ch)).resize((w, h), Image.BILINEAR)
+
+
+EXTRA = dict(defocus=defocus, glare=glare, rotation_zoom=rotation_zoom)
+
+
+def load_stress_config(path: str = STRESS_PATH) -> dict:
+    with open(path, "r") as f:
+        return yaml.safe_load(f)["stress"]
+
+
+def all_levels(corr_cfg: dict, stress_cfg: dict) -> dict:
+    """Level tables of the eight Phase 4A corruptions plus the extra operations (background_replacement excluded)."""
+    lv = dict(corr_cfg["corruptions"]["levels"])
+    lv.update({k: v for k, v in stress_cfg["extra_ops"].items() if k in EXTRA})
+    return lv
+
+
+def apply_any(img: Image.Image, ctype: str, severity: int, seed: int, levels: dict) -> Image.Image:
+    """Like apply_corruption, but also knows the Phase 4B extra operations."""
+    if ctype in EXTRA:
+        return EXTRA[ctype](img.convert("RGB"), severity, np.random.RandomState(seed % 2 ** 32), levels)
+    return apply_corruption(img, ctype, severity, seed, levels)
+
+
+def hard_assignment(path: str, hard_cfg: dict) -> dict:
+    """What hval does to one validation image: kind (single | composite | background), the operations and a pixel seed.
+    Fixed by sha1(path, seed); the same for every model."""
+    seed, mix = hard_cfg["seed"], hard_cfg["mix"]
+    u = (_hash_int(path, seed, "hard-kind") % 10 ** 6) / 10 ** 6
+    h = _hash_int(path, seed, "hard-pick")
+    if u < mix["single"]:
+        types = hard_cfg["single"]["types"]
+        ops, kind = [(types[h % len(types)], hard_cfg["single"]["severity"])], "single"
+    elif u < mix["single"] + mix["composite"]:
+        pair = hard_cfg["composite"]["pairs"][h % len(hard_cfg["composite"]["pairs"])]
+        ops, kind = [(t, hard_cfg["composite"]["severity"]) for t in pair], "composite"
+    else:
+        t = hard_cfg["background"]["then_corrupt"]
+        ops, kind = [(t["type"], t["severity"])], "background"
+    return dict(kind=kind, ops=ops, pixel_seed=_hash_int(path, seed, "hard-pixels"),
+                family="background_replacement" if kind == "background" else "+".join(o for o, _ in ops))
+
+
+def hard_val_transform(img: Image.Image, path: str, hard_cfg: dict, levels: dict, replacer=None) -> Image.Image:
+    """The pre_transform hook of hval. `replacer` is an augment.BackgroundReplacer with p = 1 (or None: then a
+    background item falls back to its blur only, which is reported by the caller through `missing_mask`)."""
+    import random
+    a = hard_assignment(path, hard_cfg)
+    if a["kind"] == "background" and replacer is not None:
+        replacer.rng = random.Random(a["pixel_seed"])
+        img = replacer(img, path)
+    for k, (t, sev) in enumerate(a["ops"]):
+        img = apply_any(img, t, sev, a["pixel_seed"] + k, levels)
+    return img
+
+
+def load_hard_config(path: str = CALIBRATION_PATH) -> dict:
+    with open(path, "r") as f:
+        return yaml.safe_load(f)["calibration"]["hard_val"]
+
+
+def make_replacer(bundle, bg_cfg: dict, paths, hard_cfg: dict):
+    """BackgroundReplacer for hval / stress / shortcut tests: masks of `paths`, backgrounds from TRAIN images only, p = 1."""
+    import copy
+    from .augment import BackgroundReplacer, build_mask_index
+    cfg = copy.deepcopy(bg_cfg)
+    cfg["p"] = 1.0
+    cfg["procedural_share"] = hard_cfg["background"]["procedural_share"]
+    masks = build_mask_index(bundle.pv_root, list(paths), cfg)
+    return BackgroundReplacer(bundle.pv_root, bundle.splits["train"]["path"].tolist(), cfg, masks)
+
+
+def hard_val_loader(bundle, run_cfg: dict, corr_cfg: dict, seed: int = 0, split: str = "val"):
+    """DataLoader over an ID split (default ID-VALIDATION) with the hard transformations. Never PlantDoc."""
+    from .data import LeafDataset, _loader, build_transforms
+    from .text import TextSource
+    hard, stress = load_hard_config(), load_stress_config()
+    levels = all_levels(corr_cfg, stress)
+    modality = run_cfg["model"].get("modality", "image")
+    df = bundle.splits[split]
+    replacer = make_replacer(bundle, corr_cfg["background_replacement"], df["path"], hard)
+    transform = build_transforms(run_cfg["data"]["image_size"], train=False) if modality in ("image", "both") else None
+    text = TextSource(run_cfg["text"], bundle.mapping, train=False) if modality in ("text", "both") else None
+    ds = LeafDataset(df, bundle.pv_root, transform, text,
+                     pre_transform=lambda img, path: hard_val_transform(img, path, hard, levels, replacer))
+    return _loader(ds, run_cfg, shuffle=False, seed=seed)
+
+
 def main():
     from .data import prepare_data
     from .plan import BASE_PATH, PLAN_PATH, experiment_config, load_plan
