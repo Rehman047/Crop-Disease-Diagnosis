@@ -89,3 +89,75 @@ def selective_ece(probs, labels, score, coverages=(1.0, 0.9, 0.8, 0.7), bins: in
         keep = order[:k]
         out[cv] = float(ece(probs[keep], np.asarray(labels)[keep], bins))
     return out
+
+
+def main():
+    """python -m src.selective: fit tau per (candidate, replicate) on the pooled CALIBRATION halves (after T and b), report everywhere."""
+    import argparse
+    import json
+    from pathlib import Path
+
+    import pandas as pd
+    import yaml
+
+    from .calibrate import ece, load_config
+    from .ensemble import available_designs, build_candidates, replicate_probs
+    from .hc_adjust import apply_bias, report_set
+    from .logits_inventory import hc_indices, load_temps, validation_split
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--results", default="results")
+    ap.add_argument("--candidates", nargs="*")
+    a = ap.parse_args()
+    res = Path(a.results)
+    cfg, rules = load_config(), yaml.safe_load(open("configs/final_plan_rules.yaml"))["final_plan_rules"]
+    sel = cfg["selective"]
+    is_cal, _ = validation_split(res, cfg)
+    temps, hc = load_temps(res), hc_indices(res)
+    bfile = res / "hc_adjust" / "b.json"
+    bs = json.loads(bfile.read_text()) if bfile.exists() else {}
+    designs = set(rules["singles"]) | {m.split("@")[0] for e in rules["ensembles"].values() for m in e["members"]}
+    cands = {c.name: c for c in build_candidates(rules, available_designs(res, designs))[0]}
+    rows, taus, rc = [], {}, []
+    for n in a.candidates or report_set(res):
+        c = cands[n]
+        for k, rep in enumerate(c.replicates):
+            b = bs.get(f"{n}#{k}", 0.0)
+            data = {}
+            for tag in ("val_distorted", "val_hard", "id_val", "id_test"):
+                p, y, members = replicate_probs(res, rep, tag, temps, c.tta)
+                data[tag] = (apply_bias(p, hc, b), y, members)
+            for sname in [s for s in sel["scores"] if s != "member_disagreement" or len(rep) > 1]:
+                def score_of(tag):
+                    p, y, mem = data[tag]
+                    return disagreement_score(mem) if sname == "member_disagreement" else confidence_scores(p)[sname]
+                S = np.concatenate([score_of(t)[is_cal] for t in ("val_distorted", "val_hard")])
+                Cc = np.concatenate([(data[t][0].argmax(1) == data[t][1])[is_cal] for t in ("val_distorted", "val_hard")])
+                tau, rule = choose_tau(S, Cc, 0.98, 0.80)
+                taus[f"{n}#{k}#{sname}"] = dict(tau=tau, rule=rule, b=b)
+                for tag in data:
+                    p, y, _ = data[tag]
+                    m = ~is_cal if tag != "id_test" else np.ones(len(y), bool)
+                    sc = score_of(tag)[m]
+                    ans = answered_mask(sc, tau)
+                    r = selective_metrics(y[m], p[m].argmax(1), ans, hc)
+                    r.update(candidate=n, replicate=k, score=sname, set=tag, tau=tau, rule=rule, aurc=aurc(sc, p[m].argmax(1) == y[m]),
+                             ece_all=ece(p[m], y[m]))
+                    for cv, v in selective_ece(p[m], y[m], sc, sel["coverages_for_selective_ece"]).items():
+                        r[f"selective_ece_cov{int(cv * 100)}"] = v
+                    rows.append(r)
+                    if sname == sel["headline_score"] and tag in ("val_distorted", "id_test"):
+                        cov, risk = risk_coverage(sc, p[m].argmax(1) == y[m])
+                        rc.append(pd.DataFrame(dict(candidate=n, replicate=k, set=tag, coverage=cov[::10], risk=risk[::10])))
+    out = res / "selective"
+    out.mkdir(exist_ok=True)
+    pd.DataFrame(rows).to_csv(out / "selective_metrics.csv", index=False)
+    (out / "taus.json").write_text(json.dumps(taus, indent=1))
+    if rc:
+        pd.concat(rc).to_csv(out / "risk_coverage.csv", index=False)
+    show = pd.DataFrame(rows)
+    print(show[(show["score"] == sel["headline_score"]) & show["set"].isin(["val_distorted", "id_test"])][
+        ["candidate", "replicate", "set", "coverage", "selective_accuracy", "strict_macro_recall", "strict_high_cost_recall", "silent_miss_rate_high_cost", "tau", "rule"]].to_string(index=False, float_format=lambda x: f"{x:.4f}"))
+
+
+if __name__ == "__main__":
+    main()

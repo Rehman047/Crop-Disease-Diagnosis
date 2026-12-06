@@ -65,6 +65,28 @@ def family_labels(results, val: pd.DataFrame, corr_cfg: dict = None) -> dict:
                 val_hard=np.array([hard_assignment(p, hard)["family"] for p in val["path"]]))
 
 
+def class_names(results) -> list:
+    m = pd.read_csv(Path(results) / "class_mapping.csv").sort_values("class_id")
+    return m["class_name"].tolist()
+
+
+def hc_indices(results, baseline: str = "configs/baseline.yaml") -> list:
+    """Indices of the (unchanged) high-cost classes that exist in the class list; absent names are reported and ignored."""
+    import yaml
+    wanted = yaml.safe_load(open(baseline))["eval"]["high_cost_classes"]
+    names = class_names(results)
+    idx = [names.index(n) for n in wanted if n in names]
+    missing = [n for n in wanted if n not in names]
+    if missing:
+        print(f"[WARNING] high-cost classes not in the class list (ignored): {missing}")
+    return idx
+
+
+def load_temps(results) -> dict:
+    import json
+    return json.loads((Path(results) / "calibration" / "temperatures.json").read_text())
+
+
 # ----------------------------------------------------------------------------------------------
 # Inference (only used for MISSING files)
 # ----------------------------------------------------------------------------------------------

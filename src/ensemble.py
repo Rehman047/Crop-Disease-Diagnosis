@@ -155,3 +155,70 @@ def select_v3(rows: list, rules: dict, tol: float = None) -> dict:
     cands = [r for r in feas if r["check_f1"] >= top - tol - 1e-12]
     cands.sort(key=lambda r: (r["latency_ms"], r["check_ece"], order[r["name"]]))
     return dict(winner=cands[0]["name"], candidates=[c["name"] for c in cands], best_check_f1=top, best_clean_val=best_clean, tol=tol)
+
+
+# ----------------------------------------------------------------------------------------------
+# Entry point: evaluate every candidate, apply rule v3, write results/final_design.json
+# ----------------------------------------------------------------------------------------------
+def available_designs(results, designs, seeds=(42, 123, 456)) -> set:
+    from .calibrate import SETS, logits_path
+    return {(d, s) for d in designs for s in seeds
+            if all(logits_path(results, d, s, t, fl).exists() for t in SETS for fl in (False, True))}
+
+
+def main():
+    import argparse
+    import json
+    from pathlib import Path
+
+    import pandas as pd
+    import yaml
+
+    from .calibrate import load_config
+    from .logits_inventory import load_temps, validation_split
+    ap = argparse.ArgumentParser(description="Selection rule v3: evaluate candidates on saved logits and pick the final design.")
+    ap.add_argument("--results", default="results")
+    ap.add_argument("--rules", default="configs/final_plan_rules.yaml")
+    a = ap.parse_args()
+    res = Path(a.results)
+    rules = yaml.safe_load(open(a.rules))["final_plan_rules"]
+    is_cal, _ = validation_split(res, load_config())
+    temps = load_temps(res)
+    bench = pd.read_csv(res / "efficiency" / "benchmark.csv").set_index("design")
+    bench = {d: dict(params_m=float(r["params_m"]), cpu_ms=float(r["cpu_ms_t1_mean"])) for d, r in bench.iterrows()}
+    ef = res / "efficiency" / "benchmark_ensembles.csv"
+    ens_bench = {r["name"]: dict(cpu_ms=float(r["cpu_ms_t1_mean"])) for _, r in pd.read_csv(ef).iterrows()} if ef.exists() else None
+    designs = set(rules["singles"]) | {m.split("@")[0] for e in rules["ensembles"].values() for m in e["members"]}
+    cands, dropped = build_candidates(rules, available_designs(res, designs))
+    rows = []
+    for c in cands:
+        if any(d not in bench for d in c.designs):
+            dropped.append(c.name + " (not benchmarked)")
+            continue
+        rows.append(dict(name=c.name, kind=c.kind, tta=c.tta, int8=c.int8, members=";".join(sorted(set(c.designs))),
+                         **cost(c, bench, ens_bench), **evaluate_candidate(res, c, temps, is_cal)))
+    for r in rows:
+        r["feasible"] = feasible(r, rules["feasibility"])
+        r["why_infeasible"] = "; ".join(k for k, bad in (
+            (f"params {r['params_m']:.1f}M > {rules['feasibility']['params_m_max']}", r["params_m"] > rules["feasibility"]["params_m_max"]),
+            (f"latency {r['latency_ms']:.0f} ms > {rules['feasibility']['cpu_latency_ms_max']}", r["latency_ms"] > rules["feasibility"]["cpu_latency_ms_max"]),
+            (f"clean val F1 {r['clean_val_f1']:.3f} < {rules['feasibility']['clean_id_val_macro_f1_min']}", r["clean_val_f1"] < rules["feasibility"]["clean_id_val_macro_f1_min"])) if bad)
+    out = select_v3(rows, rules)
+    sens = {str(t): select_v3(rows, rules, t)["winner"] for t in rules["selection_v3"]["sensitivity_tolerances"]}
+    fp32 = [r for r in rows if not r["int8"]]
+    int8 = [r for r in rows if r["int8"]]
+    alt = dict(best_fp32_single=select_v3([r for r in fp32 if r["kind"] == "single"], rules)["winner"],
+               best_fp32=select_v3(fp32, rules)["winner"], best_int8=select_v3(int8, rules)["winner"] if int8 else None)
+    (res / "final_design").mkdir(exist_ok=True)
+    pd.DataFrame(rows).to_csv(res / "final_design" / "candidates.csv", index=False)
+    payload = dict(rule="v3 (configs/final_plan_rules.yaml)", winner=out["winner"], within_tolerance=out["candidates"],
+                   best_check_f1=out.get("best_check_f1"), best_on_clean_id_val=out["best_clean_val"], sensitivity=sens,
+                   named_alternatives=alt, dropped_candidates=dropped,
+                   infeasible={r["name"]: r["why_infeasible"] for r in rows if not r["feasible"]}, n_candidates=len(rows))
+    (res / "final_design.json").write_text(json.dumps(payload, indent=1))
+    print(pd.DataFrame(rows)[["name", "check_f1", "check_ece", "clean_val_f1", "params_m", "latency_ms", "feasible"]].to_string(index=False, float_format=lambda x: f"{x:.4f}"))
+    print(json.dumps(payload, indent=1))
+
+
+if __name__ == "__main__":
+    main()

@@ -39,3 +39,62 @@ def choose_b(probs_cal, labels_cal, hc_idx, grid, max_f1_drop: float = 0.005) ->
     allowed = [r for r in rows if r["allowed"]]
     best = max(r["high_cost_recall"] for r in allowed)
     return float(min(r["b"] for r in allowed if r["high_cost_recall"] >= best - 1e-12)), rows
+
+
+def main():
+    """python -m src.hc_adjust: fit b per (candidate, replicate) on the pooled CALIBRATION halves; report on CHECK halves and ID-test."""
+    import argparse
+    import json
+    from pathlib import Path
+
+    import pandas as pd
+    import yaml
+
+    from .calibrate import load_config
+    from .ensemble import build_candidates, available_designs, replicate_probs
+    from .logits_inventory import hc_indices, load_temps, validation_split
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--results", default="results")
+    ap.add_argument("--candidates", nargs="*", help="default: the report set of results/final_design.json")
+    a = ap.parse_args()
+    res = Path(a.results)
+    cfg, rules = load_config(), yaml.safe_load(open("configs/final_plan_rules.yaml"))["final_plan_rules"]
+    is_cal, _ = validation_split(res, cfg)
+    temps, hc = load_temps(res), hc_indices(res)
+    names = a.candidates or report_set(res)
+    designs = set(rules["singles"]) | {m.split("@")[0] for e in rules["ensembles"].values() for m in e["members"]}
+    cands = {c.name: c for c in build_candidates(rules, available_designs(res, designs))[0]}
+    grid, drop = cfg["high_cost_adjustment"]["grid_b"], 0.005
+    rows, chosen = [], {}
+    for n in names:
+        for k, rep in enumerate(cands[n].replicates):
+            P, Y = [], []
+            for tag in ("val_distorted", "val_hard"):
+                p, y, _ = replicate_probs(res, rep, tag, temps, cands[n].tta)
+                P.append(p[is_cal]), Y.append(y[is_cal])
+            b, table = choose_b(np.concatenate(P), np.concatenate(Y), hc, grid, drop)
+            chosen[f"{n}#{k}"] = b
+            for tag in ("val_distorted", "val_hard", "id_val", "id_test"):
+                p, y, _ = replicate_probs(res, rep, tag, temps, cands[n].tta)
+                m = ~is_cal if tag != "id_test" else np.ones(len(y), bool)
+                for bb, name in ((0.0, "b=0"), (b, f"b={b}")):
+                    rows.append(dict(candidate=n, replicate=k, set=tag, adjust=name, b=bb, n=int(m.sum()), **hc_report(apply_bias(p[m], hc, bb), y[m], hc)))
+    out = res / "hc_adjust"
+    out.mkdir(exist_ok=True)
+    pd.DataFrame(rows).to_csv(out / "hc_adjust_report.csv", index=False)
+    (out / "b.json").write_text(json.dumps(chosen, indent=1))
+    print(json.dumps(chosen, indent=1))
+
+
+def report_set(res) -> list:
+    """Winner, named alternatives and the two reference designs, from results/final_design.json."""
+    import json
+    from pathlib import Path
+    fd = json.loads((Path(res) / "final_design.json").read_text())
+    names = [fd["winner"], fd["named_alternatives"].get("best_fp32_single"), fd["named_alternatives"].get("best_fp32"),
+             fd["named_alternatives"].get("best_int8"), "a0_image_only", "a1_image_text_full"]
+    return list(dict.fromkeys(n for n in names if n))
+
+
+if __name__ == "__main__":
+    main()
