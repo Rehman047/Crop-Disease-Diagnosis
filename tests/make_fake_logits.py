@@ -4,7 +4,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import yaml
 
 CLASSES = ["tomato___late blight", "potato___late blight", "tomato___healthy", "corn___rust", "apple___scab", "grape___black rot"]
 SINGLES = ["a1_image_text_full", "a0_image_only", "r1a_photometric_image", "r1b_bgmix_image", "r2_bgmix_fused",

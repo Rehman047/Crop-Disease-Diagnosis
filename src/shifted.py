@@ -18,7 +18,7 @@ import torch
 from PIL import Image
 
 from .data import LeafDataset, _loader, build_transforms, plantdoc_class_folders, prepare_data
-from .evaluate import full_metrics, load_checkpoint, predict, save_logits
+from .evaluate import full_metrics, load_checkpoint, save_logits
 from .metrics import resolve_high_cost
 from .text import TextSource, write_audit_csv
 from .utils import config_hash, get_device, git_commit, load_json, results_dir, run_dir, save_json
@@ -94,6 +94,27 @@ def build_shifted_test(bundle, cfg, seed: int = 0):
 # ----------------------------------------------------------------------------------------------
 # Scoring
 # ----------------------------------------------------------------------------------------------
+@torch.no_grad()
+def predict_both(model, loader, device) -> dict:
+    """Plain AND horizontally flipped view in ONE pass over the loader (each image is decoded once, so test-time augmentation is
+    post-processing of saved logits, never a second look at PlantDoc). Returns predict()'s dict plus `logits_flip`."""
+    from .model import forward_batch
+    model.eval()
+    probs, raw, flip, labels = [], [], [], []
+    for batch in loader:
+        lg, _ = forward_batch(model, batch, device)
+        fb = dict(batch)
+        fb["image"] = torch.flip(batch["image"], dims=[3])
+        lf, _ = forward_batch(model, fb, device)
+        raw.append(lg.float().cpu())
+        flip.append(lf.float().cpu())
+        probs.append(torch.softmax(lg.float(), dim=1).cpu())
+        labels.append(batch["label"])
+    probs, labels = torch.cat(probs).numpy(), torch.cat(labels).numpy()
+    return {"probs": probs, "labels": labels, "preds": probs.argmax(1), "logits": torch.cat(raw).numpy(),
+            "logits_flip": torch.cat(flip).numpy()}
+
+
 def score_shifted(model, ckpt_path, cfg, bundle, seed: int, selected_on, reason=None, device=None) -> dict:
     """Score the shifted set once for ANY model object (FP32 or INT8). Guarded and logged.
 
@@ -115,12 +136,13 @@ def score_shifted(model, ckpt_path, cfg, bundle, seed: int, selected_on, reason=
                                  checkpoint=str(ckpt_path), seed=seed, experiment=cfg["experiment_name"],
                                  config_hash=config_hash(cfg), n_images=len(df), git_commit=git_commit(),
                                  reason=reason or ""))
-    pred = predict(model, loader, device or get_device())
+    pred = predict_both(model, loader, device or get_device())
     hc = resolve_high_cost(cfg, bundle.class_names)
     out = run_dir(cfg, seed)
     # Keep the raw logits of this ONE scoring: temperature scaling / rejection analyses (Prompt 4B) reuse them, so the
     # shifted set is never scored a second time just to get probabilities again.
     save_logits(pred, df["path"], out, "shifted")
+    save_logits(dict(pred, logits=pred["logits_flip"]), df["path"], out, "shifted_flip")       # same pass, same images
     return full_metrics(pred, bundle.class_names, hc, cfg["eval"]["ece_bins"], out, "shifted")
 
 
@@ -227,12 +249,15 @@ def planned_scorings(plan, eff, scoring, base, seeds, smoke, previous_results, o
 
 
 def score_new_designs(base, plan_path, eff_path, seeds, smoke, previous_results, only, execute: bool,
-                      scoring_path: str = SCORING_PATH) -> None:
+                      scoring_path: str = SCORING_PATH, require_frozen: bool = True) -> None:
     """ONE-TIME scoring of the new designs. Prints the guard state and the expected log size first; without `execute`
     it changes nothing (not even a folder). Each (experiment, seed) is scored at most once, through the guard."""
     import yaml
+    from .freeze import require_frozen as _require_frozen
     from .plan import experiment_config, load_plan
     from .quantize import load_efficiency
+    if require_frozen:                              # Phase 4B: no scoring (not even the dry run) before the plan is frozen and committed
+        _require_frozen()
     plan, eff = load_plan(plan_path), load_efficiency(eff_path)
     with open(scoring_path) as f:
         scoring = yaml.safe_load(f)["scoring"]

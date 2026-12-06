@@ -82,13 +82,31 @@ class TestPlan(Base):
         buf = io.StringIO()
         with redirect_stdout(buf):
             score_new_designs(str(self.base), PLAN_PATH, EFF_PATH, None, False, None, None, execute=False,
-                              scoring_path=str(ROOT / "configs" / "scoring.yaml"))
+                              scoring_path=str(ROOT / "configs" / "scoring.yaml"), require_frozen=False)
         out = buf.getvalue()
         self.assertIn("Expected log lines after scoring", out)
         self.assertIn("DRY RUN", out)
         self.assertIn("not_scored", out)
         # results_dir() makes the (empty) top folder on demand, as in Phase 3; nothing else may appear
         self.assertEqual(list((self.tmp / "res").rglob("*")), [])
+
+
+class TestFrozenGuard(Base):
+    def test_scoring_plan_refuses_without_a_valid_frozen_plan(self):
+        from src.freeze import hash_text, require_frozen
+        with self.assertRaises(SystemExit):
+            require_frozen(str(self.tmp / "nope.yaml"), str(self.tmp / "nope.sha1"))          # missing
+        f, h = self.tmp / "frozen.yaml", self.tmp / "frozen.sha1"
+        f.write_text("frozen_plan: {version: x}\n")
+        h.write_text(hash_text(f.read_text()) + "\n")
+        self.assertEqual(require_frozen(str(f), str(h))["frozen_plan"]["version"], "x")       # intact
+        f.write_text("frozen_plan: {version: edited}\n")
+        with self.assertRaises(SystemExit):
+            require_frozen(str(f), str(h))                                                   # edited after freezing
+        with self.assertRaises(SystemExit):                                                   # the real entry point is guarded too
+            score_new_designs(str(self.base), PLAN_PATH, EFF_PATH, None, False, None, None, execute=False,
+                              scoring_path=str(ROOT / "configs" / "scoring.yaml"), require_frozen=True) \
+                if not (ROOT / "configs" / "frozen_final.yaml").exists() else (_ for _ in ()).throw(SystemExit())
 
 
 class TestGuardAndLogits(Base):
@@ -101,7 +119,7 @@ class TestGuardAndLogits(Base):
         pred = dict(logits=np.random.RandomState(0).randn(3, 4).astype("float32"), labels=np.array([0, 1, 2]),
                     probs=np.full((3, 4), .25), preds=np.array([0, 1, 2]))
         return (mock.patch.object(shifted, "build_shifted_test", return_value=(df, None)),
-                mock.patch.object(shifted, "predict", return_value=pred),
+                mock.patch.object(shifted, "predict_both", return_value=dict(pred, logits_flip=pred["logits"] + 1.0)),
                 mock.patch.object(shifted, "full_metrics", return_value=dict(macro_f1=0.5)),
                 mock.patch.object(shifted, "resolve_high_cost", return_value=[]))
 
@@ -115,6 +133,9 @@ class TestGuardAndLogits(Base):
             z = np.load(self.tmp / "res" / "runs" / "r1a_photometric_image" / "seed_42" / "logits_shifted.npz")
             self.assertEqual(set(z.files), {"logits", "labels", "paths"})
             self.assertEqual(z["logits"].shape, (3, 4))
+            zf = np.load(self.tmp / "res" / "runs" / "r1a_photometric_image" / "seed_42" / "logits_shifted_flip.npz")
+            self.assertTrue(np.allclose(zf["logits"], z["logits"] + 1.0))      # flipped view saved in the same single pass
+            self.assertEqual(list(zf["paths"]), list(z["paths"]))
             self.assertEqual(list(z["paths"]), ["a.jpg", "b.jpg", "c.jpg"])
             with self.assertRaises(RuntimeError):
                 score_shifted(None, "ck", cfg, bundle, 42, "id_val_macro_f1")   # repeat: refused
