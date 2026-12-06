@@ -116,7 +116,7 @@ def logits_path(results, design: str, seed: int, tag: str, flip: bool = False) -
 
 
 def load_logits(results, design: str, seed: int, tag: str, flip: bool = False) -> dict:
-    z = np.load(logits_path(results, design, seed, tag, flip), allow_pickle=False)
+    z = np.load(logits_path(results, design, seed, tag, flip), allow_pickle=True)  # our own files; older phases saved paths as an object array
     return dict(logits=z["logits"].astype(np.float64), labels=z["labels"].astype(int), paths=z["paths"].astype(str))
 
 

@@ -197,12 +197,12 @@ def inventory(results, designs, seeds) -> pd.DataFrame:
                     if not f.exists():
                         row[key] = 0
                         continue
-                    z = np.load(f, allow_pickle=False)
+                    z = np.load(f, allow_pickle=True)
                     row[key] = len(z["labels"])
                     if not np.array_equal(z["paths"].astype(str), expected_paths(results, t)):
                         problems.append(f"{key}: paths differ from the saved split")
                     if flip and logits_path(results, d, s, t).exists():
-                        zp = np.load(logits_path(results, d, s, t))
+                        zp = np.load(logits_path(results, d, s, t), allow_pickle=True)
                         if not (np.array_equal(zp["paths"], z["paths"]) and np.array_equal(zp["labels"], z["labels"])):
                             problems.append(f"{key}: rows differ from the plain view")
             row["complete"] = all(row.get(k, 0) > 0 for k in FILES)

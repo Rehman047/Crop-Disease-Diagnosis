@@ -64,6 +64,23 @@ class TestStressHelpers(unittest.TestCase):
             self.assertFalse(set(map(str, phrases)) & set(bank[str(cond).lower()]), cond)
 
 
+class TestSavedLogitsFormat(unittest.TestCase):
+    def test_older_phases_saved_paths_as_object_arrays_and_still_load(self):
+        import tempfile
+        from pathlib import Path
+
+        import numpy as np
+
+        from src.calibrate import load_logits, logits_path
+        with tempfile.TemporaryDirectory() as t:
+            f = logits_path(Path(t), "d", 42, "id_val")
+            f.parent.mkdir(parents=True)
+            np.savez_compressed(f, logits=np.zeros((2, 3), np.float32), labels=np.array([0, 1]),
+                                paths=pd.Series(["a/1.jpg", "b/2.jpg"]).to_numpy())     # object dtype, as evaluate.save_logits writes it
+            z = load_logits(Path(t), "d", 42, "id_val")
+            self.assertEqual(list(z["paths"]), ["a/1.jpg", "b/2.jpg"])
+
+
 class _Counter(nn.Module):
     has_text = False
 

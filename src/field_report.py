@@ -43,7 +43,7 @@ def scored_pairs(results) -> list:
 
 
 def load_shifted(results, design, seed, flip=False) -> dict:
-    z = np.load(shifted_path(results, design, seed, flip), allow_pickle=False)
+    z = np.load(shifted_path(results, design, seed, flip), allow_pickle=True)
     return dict(logits=z["logits"].astype(np.float64), labels=z["labels"].astype(int), paths=z["paths"].astype(str))
 
 
