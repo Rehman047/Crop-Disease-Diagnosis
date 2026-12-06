@@ -5,3 +5,5 @@ __pycache__/
 # generated results are produced by real runs; commit only what you deliberately choose to
 results/*
 !results/.gitkeep
+phase4b_partial.zip
+phase4b_results.zip

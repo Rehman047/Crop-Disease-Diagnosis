@@ -98,6 +98,8 @@ def main():
     if Path(a.out).exists() and not a.force:
         raise SystemExit(f"{a.out} already exists: a frozen plan is not overwritten silently (use --force and say why in the commit).")
     plan = build_plan(a.results)
+    if plan["frozen_plan"]["final"] is None:
+        raise SystemExit("no feasible final design in final_design.json: nothing to freeze (see candidates.csv for why each was infeasible).")
     text = yaml.safe_dump(plan, sort_keys=True, default_flow_style=False)
     Path(a.out).write_text(text)
     Path(a.hash_out).write_text(hash_text(text) + "\n")

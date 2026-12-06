@@ -238,6 +238,75 @@ the diagnosis, the distorted validation or the pre-registration.
 * All Phase 3 limitations (machine-specific latency, batch-1 CPU, synthetic notes) still apply.
 * **Not in this phase (Prompt 4B/5):** stress tests on the test set, temperature scaling, rejection, OOD, Grad-CAM and text attribution, a shortcut check, failure cases, the Streamlit demo and the model card.
 
+## Phase 4B: evaluation, calibration, "not sure", stress tests, explanations, frozen final plan
+No new training and **no PlantDoc**: nothing in this phase opens, lists or scores PlantDoc (`prepare_data(..., plantdoc_listing=False)`,
+or `PHASE4B_NO_PLANTDOC=1`, reads the saved class mapping instead). Selection uses validation data only (clean ID val, distorted val, hard val);
+ID test is for reporting. Every rule, grid and tolerance is in `configs/` and was committed **before** the code that applies it
+(`final_plan_rules.yaml`, `calibration.yaml`, `stress.yaml` + `stress_phrase_bank.yaml`, `ood.yaml`; headers say "written before any Phase 4B number was produced").
+Two small, disclosed edits followed those commits, both before any result existed: `stress.yaml` got a test-subsample size and a seed list (compute limits),
+and a YAML quoting fix (syntax only, values unchanged).
+
+| Step | Module | Output (under `results/`) |
+|---|---|---|
+| logits inventory, hval, split | `src.logits_inventory`, `src.corruptions` | `efficiency/logits_inventory.csv`, `splits/calibration_split.csv` |
+| temperature scaling | `src.calibrate` | `calibration/` (T per design and seed; ECE 15 equal-width and adaptive, NLL, Brier, reliability diagrams) |
+| "not sure" | `src.selective` | `selective/` (strict metrics are the headline; every selective number carries its coverage) |
+| high-cost bias b | `src.hc_adjust` | `hc_adjust/` |
+| ensembles, flip-TTA, rule v3 | `src.ensemble`, `src.benchmark --ensembles` | `final_design.json`, `final_design/candidates.csv` |
+| stress, OOD | `src.stress`, `src.ood` | `stress/`, `ood/` |
+| explanations, shortcuts, failures | `src.explain`, `src.shortcut`, `src.failures` | `explain/`, `shortcut/`, `failures/` |
+| freeze | `src.freeze` | `configs/frozen_final.yaml` + `.sha1` (commit them) |
+| field report (later, after the one scoring) | `src.field_report` | reads saved files only; refuses to run without the frozen plan |
+
+Order inside the pipeline: temperature T, then high-cost bias b (added to the log-probability, renormalised), then the "not sure" threshold tau. Ensembles average
+member probabilities after each member's own T; flip-TTA averages the plain and the horizontally flipped view.
+
+**Selection history (read this).** Rule v1 and v2 (Phase 3 / 4A) were written first; **v3 was written after seeing how v1/v2 behaved** (the winner flipped with the tolerance).
+v3 is pre-registered before any 4B number: among feasible candidates (parameters summed over members <= 25 M, 1-thread latency summed over members and doubled with flip <= 100 ms in ONE benchmark session,
+clean ID-val macro F1 >= 0.90) take the best macro F1 on the CHECK halves of distorted-val + hard-val pooled (after T, no rejection), keep those within 0.002, then the lowest latency; ties by lowest ECE.
+The result at tolerances 0, 0.001, 0.002 and 0.005 and the best on clean ID val are reported next to it.
+
+### Honesty points
+* **hval is lab-made.** Severe corruptions, two-way composites and background replacement applied to validation images with fixed seeds. It is a stand-in for field conditions, not field data.
+  Temperature fitted on it may not bring the field ECE under 0.10; that is reported, not hidden. (`a3_ce_label_smoothing` was under-confident, T < 1, in Phase 1; the same table reports it.)
+* The calibration/check split is by SOURCE image id, stratified by class (hash rule, seed 0); the file is written at run time and its hash goes into the frozen plan.
+* **The text channel is synthetic and circular** (notes are written by code from the label plus noise), and so is `a1_text_only`. Text stress (typos, slang, paraphrase, truncation, missing, empty,
+  mismatched, contradictory, very long, and the combined worst case) tests the fusion design, not farmer behaviour.
+* Near-OOD = the 10 dropped PlantVillage-only classes (taken from the PlantVillage folders because they have no split); far-OOD = procedural images. Neither is field clutter.
+* **INT8 failures stay failures.** MobileNetV3-small and distilled-MobileNet INT8 FAILED the pre-registered ladder and are not retried. `q2_int8_r2_bgmix_fused` runs the unchanged ladder once (decision seed 42); if it fails it is reported FAILED and dropped.
+* Stress tests use a fixed 1500-image ID-test subsample and the seed-42 member of each design (compute limit).
+* Failure cases carry a hypothesis, a cheap counterfactual test and a proposed fix; where the test does not support the cause, the report says so.
+* Frozen scoring plan: `configs/scoring.yaml` already lists r1a, r1b, r2 (3 seeds each) and `e1_distill_mobilenet`; `q2_int8_*` designs whose ladder passed (including `q2_int8_a1_image_text_full` and `q2_int8_r2_bgmix_fused`) are added automatically from `quantize_fix_report.json`; no failed INT8 design is added.
+  The log has 30 rows; the dry run prints the expected size (30 + new). **`RUN_SHIFTED_ONCE` stays False; this phase never scores PlantDoc.** `src.shifted` now saves plain AND flipped logits in one pass.
+
+### Compute plan (ESTIMATES for a Kaggle T4 session with 2 CPU cores; not measured, expect +-50 %)
+| Step | Estimate | Drop order if short |
+|---|---|---|
+| clone, pip, restore + verify 42 checkpoints | 10-15 min | never |
+| logits inventory (missing sets, hval build, flips) | 60-90 min | never |
+| calibration, selective, high-cost, rule v3 (CPU, saved logits) | 15-20 min | adaptive-bin ECE (4th) |
+| INT8 ladder for r2 + its logits | 30-60 min | skip: report "not run", drop `q2_int8_r2_bgmix_fused` |
+| benchmark in one session (singles, ensembles, TTA) | 30-40 min | never (rule v3 needs it) |
+| stress (image 13 families x 5 severities; text 9 kinds; worst case) | 45-70 min | text-stress combinations (2nd) |
+| OOD (near + far) | 10-15 min | second OOD score (3rd) |
+| Grad-CAM, leaf-mass, text attribution, shortcut checks | 25-35 min | extra Grad-CAM cases beyond 16 (1st) |
+| failure cases, freeze, dry run, zip | 10-15 min | never |
+
+Total about 4-6 h. The zip (including every `.pt`) is written last; `phase4b_partial.zip` (no `.pt`) is refreshed after each major cell.
+
+### Run on Kaggle (Phase 4B)
+1. New notebook, upload `notebooks/04b_evaluation.ipynb`; Accelerator **GPU T4**, **Internet On**. Add datasets **PlantVillage** (with `segmented`) and **`phase-4a-results`**. Do **not** add PlantDoc.
+2. Edit `REPO_URL` in cell 1 (branch `phase4b-evaluation` is cloned).
+3. Run all cells in order. The dataset cell stops unless the access log has exactly 31 lines (header + 30 rows).
+4. After the freeze cell, download the zip, then commit `configs/frozen_final.yaml` and `configs/frozen_final.sha1`. The dry run prints the scoring plan; it never passes `--yes-score-once`.
+5. The one-time PlantDoc scoring and `src.field_report` are a **later** step, only after the frozen plan is committed.
+
+### Phase 4B limitations
+* All numbers from stress, OOD, explanation and shortcut steps are lab numbers on PlantVillage-derived images. They are evidence about those corruptions, not about farms.
+* Grad-CAM and leaf-mass are heuristics for where the model looks; they do not prove the model reasons correctly.
+* Latencies are machine-specific (one Kaggle CPU session); only comparisons inside that session are meaningful.
+* Not in this phase: PlantDoc scoring, training, the Streamlit demo, the model card, the written report.
+
 ## Run on Kaggle
 Settings: **Accelerator = GPU**, **Internet = ON** (ImageNet weights download once). Add PlantVillage and PlantDoc as
 inputs. Add your uploaded Phase 1 results as a second input (see below).
@@ -317,6 +386,8 @@ the old experiments; the INT8 ladder on fakes (stops at the first success, never
 PlantDoc); the `--only` scoring guard (first scoring accepted, repeat refused, logits saved, dry run changes nothing); operating
 point v2 invariants (ID-test and PlantDoc values never change the winner); Pareto "non-viable" and "effectively tied"; the noise-gated sweep crossing; restore with one
 combined dataset (INT8 artifacts, expected counts).
+
+Phase 4B adds: calibration recovering a known temperature, ECE of a perfectly calibrated toy case, a leak-free calibration/check split, a monotone selective threshold fixed by its rule, ensembles that average probabilities and sum parameters and latency, flip-TTA that doubles latency, the documented high-cost bias choice, a toy OOD case, a deterministic hval whose default corruptions stay byte-identical, the frozen-plan hash guard, `field_report` on fake logits (CI width, strict vs selective, the "scored N designs" line), stress helpers, loading older logits files, and isolation of every Phase 4B module from `shifted.py` and PlantDoc.
 
 ## Reproducibility
 Fixed seeds (python, numpy, torch; cuDNN deterministic), config saved with every run (`config_used.json`), a config
