@@ -90,6 +90,7 @@ class SeqEnsemble(nn.Module):
         super().__init__()
         self.members = nn.ModuleList(members)
         self.flip = flip
+        self.has_text = any(getattr(m, "has_text", False) for m in members)
 
     def forward(self, x, ids, mask, return_extras=False):
         outs = []

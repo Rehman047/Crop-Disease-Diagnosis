@@ -40,7 +40,7 @@ Q2_SOURCES = ["a4_mobilenet_v3_small", "a1_image_text_full", "e1_distill_mobilen
 # ----------------------------------------------------------------------------------------------
 # Which designs exist (shared with pareto.py and operating_point.py)
 # ----------------------------------------------------------------------------------------------
-def design_list(plan: dict, eff: dict) -> list:
+def design_list(plan: dict, eff: dict, extra_q2: tuple = ()) -> list:
     """[{name, kind: 'fp32'|'int8', source, strategy}] in the listing order of configs/operating_point.yaml."""
     fp32 = experiments_to_run(plan, groups_to_run(plan, "all")) + [E1]
     fp32 += [e for e in ROBUST if e in plan["experiments"]]              # Phase 4A (group A5), absent from older plans
@@ -50,7 +50,7 @@ def design_list(plan: dict, eff: dict) -> list:
     out += [dict(name=q_name(s), kind="int8", source=s, strategy="INT8", prefix="q1") for s in eff["quantize"]["sources"]]
     # q2 = the Phase 4A repair. Designs whose files do not exist (failed or conditional repairs) are skipped by the
     # benchmark like any other missing design.
-    out += [dict(name=q_name(s, "q2"), kind="int8", source=s, strategy="INT8", prefix="q2") for s in Q2_SOURCES]
+    out += [dict(name=q_name(s, "q2"), kind="int8", source=s, strategy="INT8", prefix="q2") for s in list(Q2_SOURCES) + [e for e in extra_q2 if e not in Q2_SOURCES]]
     return out
 
 
@@ -157,7 +157,7 @@ def benchmark_design(design, cfg, eff, seed, env, bench, skip_gpu) -> dict:
     return row
 
 
-def run_benchmark(plan, eff, base, smoke=False, previous_results=None, skip_gpu=False, only=None, seed=None) -> pd.DataFrame:
+def run_benchmark(plan, eff, base, smoke=False, previous_results=None, skip_gpu=False, only=None, seed=None, extra_q2=()) -> pd.DataFrame:
     """Time every available design in this one session and write benchmark.csv + benchmark_env.json."""
     env = environment()
     print("=== Benchmark environment (one session; all rows share this session_id) ===")
@@ -165,7 +165,7 @@ def run_benchmark(plan, eff, base, smoke=False, previous_results=None, skip_gpu=
         print(f"  {k}: {v}")
     bench = dict(eff["benchmark"])
     rows, skipped = [], []
-    designs = [d for d in design_list(plan, eff) if only is None or d["name"] in only]
+    designs = [d for d in design_list(plan, eff, tuple(extra_q2)) if only is None or d["name"] in only]
     t_start = time.time()
     for i, d in enumerate(designs, 1):
         cfg = experiment_config(base, plan, d["source"], smoke, previous_results, pretrained=False)
@@ -191,6 +191,50 @@ def run_benchmark(plan, eff, base, smoke=False, previous_results=None, skip_gpu=
     return df
 
 
+def benchmark_ensembles(plan, eff, base, rules: dict, smoke=False, previous_results=None, seed_rep: int = 0) -> pd.DataFrame:
+    """Time ensembles (members run one after the other) and flip-TTA (two passes) at 1 CPU thread, in THIS session.
+
+    Writes benchmark_ensembles.csv with one row per candidate name (the first replicate of ENS_M is timed; all replicates have the
+    same architecture). Call it in the same session as run_benchmark so that all latencies are comparable.
+    """
+    from .ensemble import SeqEnsemble, build_candidates
+    from .logits_inventory import parse_design
+    env = environment()
+    bench = dict(eff["benchmark"])
+    singles_seen = {(d, s) for d in rules["singles"] for s in (42, 123, 456)}
+    ens_seen = {(m.split("@")[0], int(m.split("@")[1])) for e in rules["ensembles"].values() if "for_seeds" not in e for m in e["members"]}
+    ens_seen |= {(m.split("@")[0], s) for e in rules["ensembles"].values() if "for_seeds" in e for m in e["members"] for s in e["for_seeds"]}
+    cands, _ = build_candidates(rules, singles_seen | ens_seen)
+    rows, cache = [], {}
+
+    def member(design, seed):
+        if (design, seed) not in cache:
+            kind, prefix, src = parse_design(design)
+            d = dict(name=design, kind=kind, source=src, strategy="", prefix=prefix or "q1")
+            cfg = experiment_config(base, plan, src, smoke, previous_results, pretrained=False)
+            cache[(design, seed)] = (load_design(d, cfg, eff, seed)[0], cfg)
+        return cache[(design, seed)]
+    for c in cands:
+        if c.kind == "single" and not c.tta:
+            continue                                            # singles without flip are already in benchmark.csv
+        try:
+            ms = [member(d, s) for d, s in c.replicates[seed_rep]]
+        except FileNotFoundError as e:
+            print(f"SKIPPED {c.name}: {e}")
+            continue
+        model, cfg = SeqEnsemble([m for m, _ in ms], flip=c.tta), ms[0][1]
+        r = cpu_latency(model, cfg["data"]["image_size"], cfg["text"], 1, bench["repeats"], bench["warmup"], bench["runs"])
+        rows.append(dict(name=c.name, kind=c.kind, tta=c.tta, n_members=len(ms), cpu_ms_t1_mean=r["mean"], cpu_ms_t1_std=r["std"],
+                         session_id=env["session_id"], date=env["date"], cpu_model=env["cpu_model"]))
+        print(f"[ensemble bench] {c.name}: {r['mean']:.1f} +/- {r['std']:.1f} ms at 1 thread ({len(ms)} members, flip={c.tta})", flush=True)
+    out = results_dir(experiment_config(base, plan, "a0_image_only", smoke, previous_results)) / "efficiency"
+    out.mkdir(parents=True, exist_ok=True)
+    df = pd.DataFrame(rows)
+    df.to_csv(out / "benchmark_ensembles.csv", index=False)
+    print(f"wrote {out / 'benchmark_ensembles.csv'} ({len(df)} rows)")
+    return df
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Benchmark every design in one session.")
     ap.add_argument("--efficiency", default=EFFICIENCY_PATH)
@@ -200,8 +244,14 @@ if __name__ == "__main__":
     ap.add_argument("--previous-results", default=None)
     ap.add_argument("--skip-gpu", action="store_true", help="skip the GPU part (dropped first if short of time)")
     ap.add_argument("--designs", nargs="*", help="benchmark only these designs (for a quick check)")
+    ap.add_argument("--extra-int8", nargs="*", default=[], help="extra q2 INT8 sources to time, e.g. r2_bgmix_fused (Phase 4B)")
+    ap.add_argument("--ensembles", action="store_true", help="also time ensembles and flip-TTA in this session (Phase 4B)")
     a = ap.parse_args()
     df = run_benchmark(load_plan(a.plan), load_efficiency(a.efficiency), a.base, a.smoke, a.previous_results,
-                       a.skip_gpu, a.designs)
+                       a.skip_gpu, a.designs, extra_q2=tuple(a.extra_int8))
+    if a.ensembles:
+        import yaml
+        benchmark_ensembles(load_plan(a.plan), load_efficiency(a.efficiency), a.base,
+                            yaml.safe_load(open("configs/final_plan_rules.yaml"))["final_plan_rules"], a.smoke, a.previous_results)
     show = ["design", "params_m", "size_mb", "cpu_ms_t1_mean", "cpu_ms_t1_std", "cpu_ms_tall_mean"]
     print(df[show].to_string(index=False, float_format=lambda x: f"{x:.2f}"))
