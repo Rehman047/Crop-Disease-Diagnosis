@@ -34,9 +34,12 @@ class GradCAM:
     def __call__(self, images, ids, mask, class_idx=None, size=None):
         self.model.zero_grad()
         images = images.clone().requires_grad_(True)
-        logits, _ = self.model(images, ids, mask)
-        cls = logits.argmax(1) if class_idx is None else class_idx
-        logits.gather(1, cls[:, None]).sum().backward()
+        # cuDNN RNN backward only works in training mode; the model stays in eval mode, so cuDNN is switched off for this
+        # forward + backward only (the flag is restored on exit).
+        with torch.backends.cudnn.flags(enabled=False):
+            logits, _ = self.model(images, ids, mask)
+            cls = logits.argmax(1) if class_idx is None else class_idx
+            logits.gather(1, cls[:, None]).sum().backward()
         w = self.fmap.grad.mean(dim=(2, 3), keepdim=True)
         cam = F.relu((w * self.fmap).sum(1, keepdim=True))
         cam = F.interpolate(cam, size=size or images.shape[-2:], mode="bilinear", align_corners=False)[:, 0]
