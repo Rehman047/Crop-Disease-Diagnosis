@@ -4,6 +4,9 @@
 
 stress:
   seed: 0
+  # Added 2026-12-06 in a second config commit, still before any Phase 4B number existed: compute limits.
+  test_subsample: {images: 1500, seed: 0, rule: per class, first by sha1(f"{seed}:{path}"), stratified}
+  seeds: [42]                  # stress runs use the seed-42 member of each design (3 seeds x 60 conditions would cost hours)
   severities: [1, 2, 3, 4, 5]
   # Families already defined in configs/augment_strong.yaml (levels there): gaussian_blur, motion_blur, low_light, jpeg,
   # occlusion, gaussian_noise, contrast_loss, color_shift. SEEN = used in A5 training; HELD-OUT = never used in training.
