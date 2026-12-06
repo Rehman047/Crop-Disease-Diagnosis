@@ -1,0 +1,48 @@
+# PRE-REGISTERED final-plan rules, selection rule v3 (Phase 4B). Registered 2026-12-06, written before any Phase 4B number
+# was produced and before any PlantDoc scoring of the Phase 4A designs.
+#
+# WHAT THIS DECIDES: which design (single model, ensemble, with or without flip test-time augmentation) is the final one.
+# DATA IT MAY READ: CLEAN ID-VALIDATION, DISTORTED validation (dval, Phase 4A) and HARD validation (hval, configs/calibration.yaml),
+# plus params / latency / size from ONE same-session benchmark. ID-test is for reporting only. PlantDoc is never read.
+# HISTORY (for the README): operating-point rule v1 (configs/operating_point.yaml) and v2 (configs/operating_point_v2.yaml) were
+# written earlier; v2 was added after seeing v1's result. v3 was written after seeing v1 and v2 and after the Phase 4A
+# training results (the author knew that A5 models score about 0.98 on dval). v3 is the FINAL rule; v1 and v2 stay reported.
+
+final_plan_rules:
+  version: v3
+  singles:                     # all 3 seeds each (q2_int8_r2_bgmix_fused only if the existing ladder passes, step 6)
+    - a1_image_text_full       # control
+    - a0_image_only
+    - r1a_photometric_image
+    - r1b_bgmix_image
+    - r2_bgmix_fused
+    - q2_int8_a1_image_text_full
+    - q2_int8_r2_bgmix_fused   # conditional: dropped (reported FAILED) if the unchanged ladder fails
+    - e1_distill_mobilenet     # efficient FP32 reference
+  ensembles:                   # probabilities averaged AFTER each member's own temperature
+    ENS_S_r2:                  # one ensemble: the three seeds of r2
+      members: [r2_bgmix_fused@42, r2_bgmix_fused@123, r2_bgmix_fused@456]
+    ENS_M:                     # three ensembles, one per seed s; reported as mean and std over s
+      for_seeds: [42, 123, 456]
+      members: [r2_bgmix_fused@s, r1a_photometric_image@s, r1b_bgmix_image@s]
+    ENS_S_r2_int8:             # only if all three q2_int8_r2_bgmix_fused seeds exist
+      members: [q2_int8_r2_bgmix_fused@42, q2_int8_r2_bgmix_fused@123, q2_int8_r2_bgmix_fused@456]
+      conditional: true
+  tta:
+    flip: true                 # every single and every ensemble also exists as "<name>+flip": mean of plain and h-flipped view, after T
+  feasibility:                 # a design is FEASIBLE only if all hold
+    params_m_max: 25           # sum over members; an INT8 member counts as its FP32 source (same weights, 8 bits)
+    cpu_latency_ms_max: 100    # 1 CPU thread, ONE benchmark session; ensemble = sum of members (sequential); flip doubles it
+    latency_threads: 1
+    clean_id_val_macro_f1_min: 0.9
+  selection_v3:
+    score: macro F1 on the CHECK halves of dval and hval, pooled; after temperature; no rejection; mean over seeds
+    tolerance: 0.002           # keep every feasible candidate within this of the best score
+    then: lowest 1-thread CPU latency
+    tie_break: lowest ECE after temperature (pooled CHECK halves), then listing order of this file
+    sensitivity_tolerances: [0, 0.001, 0.002, 0.005]   # reported only
+    also_report: best design on clean ID-validation macro F1 (for the record)
+    named_alternatives:        # also written to the frozen plan
+      best_fp32_single: the best single FP32 design by the same rule
+      best_int8: the best INT8 design (single or INT8 ensemble) by the same rule
+  failed_int8_not_retried: [a4_mobilenet_v3_small, e1_distill_mobilenet]   # FAILED in the pre-registered ladder; reported, never retried

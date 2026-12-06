@@ -1,0 +1,78 @@
+# NEW paraphrase bank for the Phase 4B text-stress test. Written 2026-12-06, before any Phase 4B number existed.
+# It is kept SEPARATE from configs/symptom_bank.yaml (the bank the models were trained on): none of these sentences was seen
+# in training, so "paraphrase" notes test whether the text branch reads meaning or memorised phrases.
+# Same rules as the training bank: describe only what can be SEEN, never name the disease or use a word of its condition name.
+# The notes are SYNTHETIC and made from class templates (circular by construction): conclusions are about this channel only.
+conditions:
+  healthy:
+    - nothing wrong that I can see, the foliage is a clean even green
+    - all the leaves look fine and unmarked
+    - the plant seems in good shape with undamaged leaves
+  late blight:
+    - dark soaked-looking blotches that grow fast after rain and a pale fuzz on the underside
+    - oily dark areas starting at the edges of the leaves and spreading inwards
+    - leaves going brown and limp in a few days with dark irregular patches
+  early blight:
+    - round brown marks with ring patterns, mostly on the lowest old leaves
+    - spots like a dartboard on the bottom leaves, with yellowing around each one
+    - older leaves carry brown circles that have raised ridges inside them
+  blight:
+    - slender pale brown cigar-like streaks along the leaves
+    - long stretched patches the colour of straw that merge into each other
+    - big narrow lesions lying along the leaf, tan to dull brown
+  rust:
+    - lots of little orange-brown bumps that leave dust on my hand
+    - dry reddish specks over the leaf that look like powder
+    - small rough orange-brown pimples dotted over both sides
+  gray spot:
+    - pale straight-sided bands lying between the veins
+    - dull ashy rectangles that never cross the veins
+    - thin tan marks lined up neatly along the leaf
+  scab:
+    - rough olive-brown crusty areas on the leaf and sometimes on the fruit
+    - dark velvety patches that turn corky with age
+    - dark crusty-looking marks and some leaves curling
+  bacterial spot:
+    - tiny dark water-looking dots that merge and leave holes with yellow edges
+    - small greasy specks turning brown, with a yellow ring, some falling out
+    - many little angular dark marks that make the leaf look peppered
+  mold:
+    - velvety patches of pale green to olive fuzz under the leaf with yellow areas on top
+    - soft grey-olive growth on the lower surface and pale blotches above
+    - furry growth beneath the leaves and yellow patches on the upper side
+  mosaic virus:
+    - light and dark green patches in a mottled pattern with crinkled leaves
+    - leaves look puckered and uneven with a patchwork of colours
+    - stunted leaves with a blotchy two-tone pattern
+  yellow virus:
+    - leaves curling upward and turning pale, with the plant staying small
+    - edges of leaves going light and curling, the new growth is tiny
+    - the top leaves are cupped, thick and faded
+  spider mites:
+    - fine pale stippling all over the leaf and a thin web underneath
+    - tiny speckles that make the leaf look dusty and bronzed
+    - leaves dry and dotted, with silky threads on the back
+  target spot:
+    - brown marks with light centres and darker rings, scattered over the leaf
+    - circular tan lesions showing ring patterns with a yellow edge
+    - round dull brown areas with faint concentric lines
+  scorch:
+    - edges of leaves drying to brown as if burnt, with a yellow band inside
+    - leaf margins crisp and brown while the middle stays green
+    - brown dry rims that creep inward
+  esca black measles:
+    - dark spots between the veins and stripes of tiger-like colour on the leaf
+    - yellow and red striped areas that dry up with small dark dots
+    - leaves with banded discolouration and tiny dark specks
+  black rot:
+    - brown circles with a dark border and tiny dark dots inside
+    - round tan areas ringed in dark colour that spread on the leaf
+    - patches with specks in the middle and a purple-brown edge
+  septoria spot:
+    - lots of small round marks with pale grey middles and dark rims
+    - many tiny circular marks with light centres, mostly on the lower leaves
+    - freckled leaves, each speck with a lighter core
+  powdery mildew:
+    - a white flour-like coating on the top of the leaf that wipes off
+    - pale dusty film over the leaves and young shoots
+    - whitish talc-like patches that spread and make leaves twist
