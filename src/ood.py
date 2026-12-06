@@ -98,3 +98,103 @@ def near_ood_paths(pv_root, dropped_classes: list, per_class: int, seed: int = 0
         files.sort(key=lambda p: hashlib.sha1(f"{seed}:{p}".encode()).hexdigest())
         out += [(c, str(p.relative_to(pv_root))) for p in files[:per_class]]
     return out
+
+
+# ----------------------------------------------------------------------------------------------
+# Entry point (inference on near- and far-OOD images; ID scores come from the SAVED id_test logits)
+# ----------------------------------------------------------------------------------------------
+def main():
+    import argparse
+    import json
+
+    import pandas as pd
+    import torch
+    import yaml
+
+    from .calibrate import load_logits
+    from .data import _loader, build_transforms, prepare_data
+    from .logits_inventory import load_model, load_temps
+    from .plan import BASE_PATH, PLAN_PATH, experiment_config, load_plan
+    from .stress import multi_logits
+    from .text import TextSource
+    from .utils import results_dir
+    ap = argparse.ArgumentParser(description="Near- and far-OOD scores (reporting only).")
+    ap.add_argument("--base", default=BASE_PATH)
+    ap.add_argument("--plan", default=PLAN_PATH)
+    ap.add_argument("--config", default="configs/ood.yaml")
+    ap.add_argument("--designs", nargs="*", help="default: the report set of results/final_design.json (single designs, seed 42)")
+    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--smoke", action="store_true")
+    ap.add_argument("--previous-results", default=None)
+    a = ap.parse_args()
+    cfg = yaml.safe_load(open(a.config))["ood"]
+    plan = load_plan(a.plan)
+    cfg0 = experiment_config(a.base, plan, "a0_image_only", a.smoke, a.previous_results, pretrained=False)
+    res = results_dir(cfg0)
+    if a.designs:
+        designs = a.designs
+    else:
+        from .hc_adjust import report_set
+        designs = sorted({n.replace("+flip", "") for n in report_set(res) if not n.startswith("ENS")} | {"r2_bgmix_fused"})
+    bundle = prepare_data(cfg0, verbose=False)
+    dropped = pd.read_csv(res / "class_dropped.csv")
+    folders = dropped[dropped["side"] == "plantvillage_only"]["folder"].tolist()
+    per_near = 3 if a.smoke else cfg["near_ood"]["images_per_class"]
+    near = near_ood_paths(bundle.pv_root, folders, per_near, cfg["seed"])
+    test = bundle.splits["test"].reset_index(drop=True)
+    rng = np.random.RandomState(cfg["seed"])
+    models, cfgs = {}, {}
+    for d in designs:
+        m, dev, c = load_model(d, a.seed, a.base, plan, a.smoke, a.previous_results)
+        models[d], cfgs[d] = (m, dev), c
+    ref = cfgs[designs[0]]
+    size = ref["data"]["image_size"]
+    tfm = build_transforms(size, False)
+    text = TextSource(ref["text"], bundle.mapping, train=False)
+
+    class Items(torch.utils.data.Dataset):
+        """OOD images (path or PIL) paired with the note of a random ID-test image (seeded)."""
+
+        def __init__(self, items):
+            self.items = items
+            self.donors = test.iloc[rng.randint(0, len(test), len(items))].reset_index(drop=True)
+
+        def __len__(self):
+            return len(self.items)
+
+        def __getitem__(self, i):
+            kind, src = self.items[i]
+            img = Image.open(bundle.pv_root / src).convert("RGB") if kind == "file" else src
+            r = self.donors.iloc[i]
+            ids, mask, _ = text(r["crop"], r["condition"], r["path"])
+            return dict(image=tfm(img), text_ids=ids, text_mask=mask, label=-1, crop="", condition="", note="")
+
+    def run(items):
+        return multi_logits(models, _loader(Items(items), ref, shuffle=False, seed=0))[0]
+    near_logits = run([("file", rel) for _, rel in near])
+    far_items = [("img", procedural_ood_image(t, cfg["seed"] * 1000 + i)) for t in cfg["far_ood"]["types"]
+                 for i in range(3 if a.smoke else cfg["far_ood"]["per_type"])]
+    far_logits = run(far_items)
+    temps = load_temps(res)
+    taus = json.loads((res / "selective" / "taus.json").read_text()) if (res / "selective" / "taus.json").exists() else {}
+    rows = []
+    for d in designs:
+        idl = load_logits(res, d, a.seed, "id_test")["logits"]
+        T = temps.get(f"{d}@{a.seed}", 1.0)
+        tau = next((v["tau"] for k, v in taus.items() if k.startswith(f"{d}#0#max_softmax")), None)
+        for name, lg in (("near_ood", near_logits[d]), ("far_ood", far_logits[d])):
+            for score, vals in ood_report(idl, lg, T, tau).items():
+                if isinstance(vals, dict):
+                    rows.append(dict(design=d, seed=a.seed, set=name, score=score, n_ood=len(lg), **vals))
+                else:
+                    rows.append(dict(design=d, seed=a.seed, set=name, score=score, n_ood=len(lg), value=vals))
+    out = res / "ood"
+    out.mkdir(exist_ok=True)
+    pd.DataFrame(rows).to_csv(out / "ood_metrics.csv", index=False)
+    print(pd.DataFrame(rows).to_string(index=False, float_format=lambda x: f"{x:.4f}"))
+    print("\nNear-OOD = dropped PlantVillage classes (other diseases, partly of crops in training); far-OOD = procedural images (easy). "
+          "This does not show robustness to real field clutter.")
+
+
+if __name__ == "__main__":
+    main()
