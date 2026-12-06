@@ -59,7 +59,7 @@ def main():
     cfg, corr, hard, plan = load_stress_config(), load_corruption_config(), load_hard_config(), load_plan(a.plan)
     cfg0 = experiment_config(a.base, plan, a.designs[0], a.smoke, a.previous_results, pretrained=False)
     res = results_dir(cfg0)
-    bundle = prepare_data(cfg0, verbose=False)
+    bundle = prepare_data(cfg0, verbose=False, plantdoc_listing=False)
     test = subsample_test(bundle.splits["test"], cfg)
     if a.smoke:
         test = test.iloc[:40]

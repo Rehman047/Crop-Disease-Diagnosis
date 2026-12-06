@@ -240,7 +240,7 @@ def main():
     res = results_dir(cfg0)
     designs = a.designs or rules["singles"]
     if not a.check_only:
-        bundle = prepare_data(cfg0, verbose=False)
+        bundle = prepare_data(cfg0, verbose=False, plantdoc_listing=False)
         for d in designs:
             for s in a.seeds:
                 kind, prefix, src = parse_design(d)

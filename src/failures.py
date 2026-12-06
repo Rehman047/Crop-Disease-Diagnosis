@@ -89,7 +89,7 @@ def main():
         d = load_logits(res, design, a.seed, tag)
         frames[tag] = top_failures(d["logits"], d["labels"], d["paths"], T)
     cases = select_cases(frames, a.min_cases)
-    bundle = prepare_data(cfg0, verbose=False)
+    bundle = prepare_data(cfg0, verbose=False, plantdoc_listing=False)
     model, dev, c = load_model(design, a.seed, a.base, plan, a.smoke, a.previous_results)
     model.eval()
     src = TextSource(c["text"], bundle.mapping, train=False)

@@ -84,13 +84,17 @@ def _find_class_containers(base, max_depth=5):
     return found
 
 
-def resolve_dataset_roots(cfg) -> tuple:
+def resolve_dataset_roots(cfg, need_plantdoc: bool = True) -> tuple:
     """Return (plantvillage_root, plantdoc_root). Config paths win; otherwise try /kaggle/input.
+
+    need_plantdoc=False (Phase 4B): PlantDoc is not looked for at all; the second element is None.
 
     We never hardcode personal paths. If auto-detection fails we stop with a clear message
     rather than silently guessing.
     """
     pv, pdoc = cfg["paths"].get("plantvillage_root"), cfg["paths"].get("plantdoc_root")
+    if not need_plantdoc:
+        pdoc = "unused"                                           # never searched, never returned
     kaggle = Path("/kaggle/input")
     if (pv is None or pdoc is None) and kaggle.exists():
         prefer = cfg["data"].get("plantvillage_prefer_subdir", "color").lower()
@@ -112,6 +116,10 @@ def resolve_dataset_roots(cfg) -> tuple:
                     pdoc = dirpath
                     break
             print(f"[auto-detect] PlantDoc root -> {pdoc}")
+    if not need_plantdoc:
+        if pv is None:
+            raise FileNotFoundError("Could not locate PlantVillage (set paths.plantvillage_root).")
+        return Path(pv), None
     if pv is None or pdoc is None:
         raise FileNotFoundError(
             "Could not locate datasets. Set paths.plantvillage_root and paths.plantdoc_root in the config "
@@ -363,23 +371,32 @@ class DataBundle:
         return np.bincount(self.splits["train"]["label"], minlength=self.num_classes)
 
 
-def prepare_data(cfg, verbose=True) -> DataBundle:
+def prepare_data(cfg, verbose=True, plantdoc_listing: bool = True) -> DataBundle:
     """Discover datasets -> class mapping -> (smoke subsample) -> near-dup groups -> grouped stratified split.
 
     Splits are saved to results/splits/*.csv and reused while the settings are unchanged, so every seed and
     every later ablation sees exactly the same partition.
+
+    plantdoc_listing=False (Phase 4B): PlantDoc is not opened at all, not even to list folder names. The class mapping is then
+    READ from the saved results/class_mapping.csv (written by the earlier phases) and nothing is written.
     """
     rdir = results_dir(cfg)
-    pv_root, pd_root = resolve_dataset_roots(cfg)
+    if os.environ.get("PHASE4B_NO_PLANTDOC") == "1":              # set by the Phase 4B notebook: no step may even list PlantDoc folders
+        plantdoc_listing = False
+    pv_root, pd_root = resolve_dataset_roots(cfg, need_plantdoc=plantdoc_listing)
     pv_classes = list_class_folders(pv_root)
-    pd_classes = plantdoc_class_folders(pd_root, cfg["data"]["plantdoc_dirs"])   # folder NAMES only (no image use)
-
-    mapping, dropped = build_class_mapping(list(pv_classes), list(pd_classes), cfg)
-    if mapping.empty:
-        raise RuntimeError("Class intersection is empty - check the printed folder names and the alias tables.")
-    mapping.to_csv(rdir / "class_mapping.csv", index=False)
-    dropped.to_csv(rdir / "class_dropped.csv", index=False)
-    if verbose:
+    if plantdoc_listing:
+        pd_classes = plantdoc_class_folders(pd_root, cfg["data"]["plantdoc_dirs"])   # folder NAMES only (no image use)
+        mapping, dropped = build_class_mapping(list(pv_classes), list(pd_classes), cfg)
+        if mapping.empty:
+            raise RuntimeError("Class intersection is empty - check the printed folder names and the alias tables.")
+        mapping.to_csv(rdir / "class_mapping.csv", index=False)
+        dropped.to_csv(rdir / "class_dropped.csv", index=False)
+    else:
+        if not (rdir / "class_mapping.csv").exists():
+            raise FileNotFoundError(f"{rdir / 'class_mapping.csv'} is missing: restore the earlier results first (PlantDoc is not read here).")
+        mapping, dropped = pd.read_csv(rdir / "class_mapping.csv"), None
+    if verbose and dropped is not None:
         print(f"\nClass intersection: {len(mapping)} classes (saved to {rdir/'class_mapping.csv'})")
         print(mapping.to_string(index=False))
         print("\nDROPPED (present in only one dataset):")

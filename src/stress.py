@@ -217,7 +217,7 @@ def main():
         names = report_set(res)
         designs = sorted({m.split("@")[0] for n in names for e in [rules["ensembles"].get(n.replace("+flip", ""))] if e for m in e["members"]}
                          | {n.replace("+flip", "") for n in names if n.replace("+flip", "") not in rules["ensembles"]})
-    bundle = prepare_data(cfg0, verbose=False)
+    bundle = prepare_data(cfg0, verbose=False, plantdoc_listing=False)
     test = subsample_test(bundle.splits["test"], cfg)
     if a.smoke:
         test = test.iloc[:40]

@@ -157,7 +157,7 @@ def main():
     res = results_dir(cfg0)
     out = res / "explain"
     out.mkdir(exist_ok=True)
-    bundle = prepare_data(cfg0, verbose=False)
+    bundle = prepare_data(cfg0, verbose=False, plantdoc_listing=False)
     test = subsample_test(bundle.splits["test"], cfg)
     test = test.iloc[: (6 if a.smoke else a.n_leaf_mass)]
     replacer = make_replacer(bundle, corr["background_replacement"], test["path"], hard)

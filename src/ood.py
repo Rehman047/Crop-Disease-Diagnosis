@@ -136,7 +136,7 @@ def main():
     else:
         from .hc_adjust import report_set
         designs = sorted({n.replace("+flip", "") for n in report_set(res) if not n.startswith("ENS")} | {"r2_bgmix_fused"})
-    bundle = prepare_data(cfg0, verbose=False)
+    bundle = prepare_data(cfg0, verbose=False, plantdoc_listing=False)
     dropped = pd.read_csv(res / "class_dropped.csv")
     folders = dropped[dropped["side"] == "plantvillage_only"]["folder"].tolist()
     per_near = 3 if a.smoke else cfg["near_ood"]["images_per_class"]
