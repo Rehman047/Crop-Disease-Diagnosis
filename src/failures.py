@@ -79,7 +79,10 @@ def main():
     plan, corr, hard = load_plan(a.plan), load_corruption_config(), load_hard_config()
     cfg0 = experiment_config(a.base, plan, "a0_image_only", a.smoke, a.previous_results, pretrained=False)
     res = results_dir(cfg0)
-    design = a.design or json.loads((res / "final_design.json").read_text())["winner"].replace("+flip", "")
+    winner = json.loads((res / "final_design.json").read_text())["winner"]
+    if not a.design and winner is None:
+        raise SystemExit("no feasible final design in final_design.json: pass --design to examine a specific design.")
+    design = a.design or winner.replace("+flip", "")
     if design.startswith("ENS"):                         # an ensemble: examine its first member (the r2 design, seed 42)
         design = "r2_bgmix_fused"
     temps, names = load_temps(res), class_names(res)

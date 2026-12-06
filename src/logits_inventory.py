@@ -249,6 +249,9 @@ def main():
                     print(f"[skip] {d} seed {s}: {art.name} not found")
                     continue
                 ensure_design(res, d, s, bundle, a.base, plan, corr, a.smoke, a.previous_results)
+    from .calibrate import load_config
+    is_cal, _ = validation_split(res, load_config())               # writes results/splits/calibration_split.csv (also by every later step)
+    print(f"[split] results/splits/calibration_split.csv written: {int(is_cal.sum())} calibration rows, {int((~is_cal).sum())} check rows")
     tab = inventory(res, designs, a.seeds)
     (res / "efficiency").mkdir(exist_ok=True)
     tab.to_csv(res / "efficiency" / "logits_inventory.csv", index=False)
