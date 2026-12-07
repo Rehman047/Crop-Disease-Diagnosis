@@ -1,0 +1,34 @@
+# PRE-REGISTERED field calibration, "not sure" and high-cost rules (Phase 4C, a DISCLOSED EXTENSION). Registered 2026-12-07,
+# written before any Phase 4C number was produced. Fitted on the field VALIDATION slice only; the field TEST slice is never read here.
+#
+# HONEST NOTE: a temperature fitted on field validation images can correct field overconfidence (the lab-fitted one could not). Whether ECE
+# reaches 0.10 on the test slice is unknown until the single look. The recipe and the temperature share the validation slice, so the
+# validation numbers are optimistic; the cross-fitted estimate below reduces (not removes) that, and the held-out test slice is the real check.
+
+field_calibration:
+  temperature:
+    fit_on: field VALIDATION slice logits of that model
+    method: scalar T per model (per seed), NLL, LBFGS on log T, same bounds as configs/calibration.yaml [0.05, 20]
+    ensembles: each member keeps its own T
+  honest_estimate:
+    method: 5-fold cross-fitting on the VALIDATION slice (fit T on 4 folds, ECE on the 5th); report the mean and the spread over folds
+    folds: 5
+    seed: 0
+    fold_unit: the near-duplicate cluster id of field_split.csv (a cluster never straddles folds), stratified by class where possible
+  ece: {bins: 15, adaptive_bins: 15}
+  pipeline_order: [temperature, high_cost_bias, threshold]
+  selective:
+    scores: [max_softmax, entropy, margin, member_disagreement]
+    headline_score: max_softmax
+    rule: lowest tau (answer if score >= tau) on the VALIDATION slice such that accuracy on answered images >= 0.80
+    fallback: if 0.80 cannot be reached, the tau that gives coverage 0.60
+    why_lower_bar: field accuracy is lower than lab accuracy, so the lab-only 0.98 bar would answer almost nothing; the bar is stated as a choice, not a finding
+    report_always: coverage next to any selective number; STRICT metrics (abstention = miss) are the headline
+    coverages_for_selective_ece: [1.0, 0.9, 0.8, 0.7]
+  high_cost_adjustment:
+    classes_from: configs/baseline.yaml eval.high_cost_classes
+    grid_b: [0, 0.25, 0.5, 1.0, 1.5, 2.0]
+    rule: pick b maximising high-cost recall on the VALIDATION slice subject to macro F1 dropping by at most 0.005 versus b = 0; ties -> smaller b
+  bootstrap: {draws: 2000, seed: 0, unit: image, interval: 95% percentile}
+  targets: {high_cost_recall: 0.90, macro_f1: 0.75, ece: 0.10}
+  excluded_from_test_macro: classes listed in configs/field_split_small_classes.txt
