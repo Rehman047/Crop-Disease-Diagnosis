@@ -19,6 +19,7 @@ TRAINING_SIDE = ["src/train.py", "src/model.py", "src/text.py", "src/metrics.py"
 
 PHASE4B = ["calibrate", "selective", "hc_adjust", "ensemble", "ood", "stress", "explain", "shortcut", "failures", "freeze",
            "logits_inventory"]
+PHASE4C = ["field_split", "field_data", "field_train", "field_select", "freeze_field"]
 FIELD_REPORT_FORBIDDEN = {"train", "run_ablation", "distill", "quantize", "quantize_diagnose", "benchmark", "model", "data", "shifted",
                           "augment", "corruptions"}
 
@@ -83,6 +84,25 @@ class TestIsolation(unittest.TestCase):
         r = _fresh_python("import sys, src.field_report\nprint('LOADED' if 'src.shifted' in sys.modules else 'CLEAN')")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("CLEAN", r.stdout)
+
+
+    def test_phase4c_training_selection_and_calibration_modules_never_import_shifted(self):
+        for m in PHASE4C:
+            self.assertNotIn("shifted", self._imports(f"src/{m}.py"), f"src/{m}.py imports the shifted module")
+        mods = ", ".join(f"src.{m}" for m in PHASE4C)
+        r = _fresh_python(f"import sys, {mods}\nprint('LOADED' if 'src.shifted' in sys.modules else 'CLEAN')")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("CLEAN", r.stdout, "a Phase 4C training/selection module pulled in src.shifted")
+
+    def test_only_shifted_asks_for_the_field_test_slice(self):
+        for f in sorted((ROOT / "src").glob("*.py")):
+            if f.name == "shifted.py":
+                continue
+            for node in ast.walk(ast.parse(f.read_text())):
+                if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == "load_slice":
+                    arg = node.args[0] if node.args else None
+                    self.assertFalse(isinstance(arg, ast.Constant) and arg.value == "test", f"{f.name} asks load_slice for the test slice")
+                    self.assertTrue(isinstance(arg, ast.Constant) or f.name == "field_data.py", f"{f.name}: load_slice slice name must be a literal")
 
 
 if __name__ == "__main__":

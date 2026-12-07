@@ -20,8 +20,9 @@ class FieldSplitError(RuntimeError):
     pass
 
 
-def verify_split(results, sha_path: str = SHA_PATH) -> Path:
+def verify_split(results, sha_path: str = None) -> Path:
     """Path of the split file, after checking its sha1 against the committed one. Refuses on mismatch or a missing file."""
+    sha_path = sha_path or SHA_PATH                 # module global at call time (tests may point it elsewhere)
     f = Path(results) / SPLIT_FILE
     if not f.exists():
         raise FieldSplitError(f"{f} is missing: build the split first (python -m src.field_split).")
@@ -39,7 +40,7 @@ def _caller(depth: int) -> str:
     return spec.name if spec is not None else g.get("__name__", "")
 
 
-def load_slice(name: str, results, sha_path: str = SHA_PATH, _depth: int = 2) -> pd.DataFrame:
+def load_slice(name: str, results, sha_path: str = None, _depth: int = 2) -> pd.DataFrame:
     """Rows of one slice: path (= image_id), label, class_name, crop, condition, cluster_id."""
     if name not in ("train", "val", "test"):
         raise ValueError(f"unknown slice {name!r}")

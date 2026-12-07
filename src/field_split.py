@@ -114,7 +114,7 @@ def write_split(d: pd.DataFrame, results, sha_path: str = SHA_PATH, small_path: 
     return rep
 
 
-def build(base: str, results=None, smoke: bool = False) -> dict:
+def build(base: str, results=None, smoke: bool = False, sha_path: str = SHA_PATH, small_path: str = SMALL_PATH) -> dict:
     """List the PlantDoc images of the shared classes, hash them, cluster, assign slices, write the files."""
     from .data import compute_hashes, group_near_duplicates, plantdoc_class_folders, resolve_dataset_roots
     from .utils import load_config, results_dir
@@ -137,7 +137,7 @@ def build(base: str, results=None, smoke: bool = False) -> dict:
     clusters = group_near_duplicates(hashes, cfg["data"]["phash_max_distance"])
     d = assign_slices(df, clusters, split_cfg)
     verify_disjoint(d)
-    return write_split(d, res)
+    return write_split(d, res, sha_path, small_path)
 
 
 def main():

@@ -91,10 +91,10 @@ def build_shifted_test(bundle, cfg, seed: int = 0):
     return df, _loader(ds, cfg, shuffle=False, seed=seed)
 
 
-def field_test_frame(results) -> pd.DataFrame:
+def field_test_frame(results, sha_path: str = None) -> pd.DataFrame:
     """The held-out field TEST slice (Phase 4C). src.field_data accepts this call only because the caller module is src.shifted."""
     from .field_data import load_slice
-    return load_slice("test", results)
+    return load_slice("test", results, sha_path)
 
 
 def build_field_test(bundle, cfg, seed: int = 0):
