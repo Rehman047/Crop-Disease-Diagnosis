@@ -307,6 +307,64 @@ Total about 4-6 h. The zip (including every `.pt`) is written last; `phase4b_par
 * Latencies are machine-specific (one Kaggle CPU session); only comparisons inside that session are meaningful.
 * Not in this phase: PlantDoc scoring, training, the Streamlit demo, the model card, the written report.
 
+## Phase 4C: field adaptation (a DISCLOSED EXTENSION), calibrated on field validation data
+**What this is, and why it goes beyond the brief.** The brief says the shifted test set is never used for training or tuning. Every lab-only model (Phases 2-4B) respects that and
+still scores far below the targets on PlantDoc, because it has never seen a field photo. This phase adds an *extension*: fine-tune on a TRAIN slice of the field photos, select and calibrate on a disjoint
+VALIDATION slice, and report ONCE on a disjoint held-out TEST slice. Two kinds of result are kept apart and labelled everywhere:
+* **lab-only** (Phases 2-4B): brief-compliant, never sees a field photo in training or tuning, stays the headline for the brief's targets, **not retrained here**;
+* **field-adapted** (this phase): trained on a slice of the field photos. Reported as an extension, in every table, with the line "Rows labelled field-adapted were trained on a slice of the field photos. This goes beyond the brief's rule and is reported as an extension."
+
+The held-out TEST slice plays the role of the shifted test set for the extension and must stay clean. **Nothing in Phase 4C scores it**; `RUN_SHIFTED_ONCE` stays False and `results/shifted_access_log.csv` is untouched.
+
+**Enforced in code, not only by convention.** `src/field_data.py` returns the `train` and `val` slices and raises for `test` unless the calling module is `src.shifted` (checked from the call stack). It also checks `results/field_split.csv`
+against `configs/field_split.sha1` and refuses on mismatch. No training, selection or calibration module imports `src.shifted` (fresh-process tests), and a static test fails if any module other than `src.shifted` asks `load_slice` for the test slice.
+Tests also build the real dataloaders and check that test-slice ids never appear in them.
+
+| Step | Module | Output (under `results/`) |
+|---|---|---|
+| split (near-duplicate clusters stay in one slice) | `src.field_split` | `field_split.csv` + `configs/field_split.sha1`, `configs/field_split_small_classes.txt` |
+| fine-tuning (2 inits x 5 recipes at seed 42, then the winner at 3 seeds) | `src.field_train` | `runs/fa_img_R*/`, `runs/fa_fused_R*/` (checkpoint, curve, validation logits plain + flip) |
+| selection v4, temperature, cross-fitting, tau, bias, final design | `src.field_select` | `field/grid_table.csv`, `field/grid_winner.json`, `field/final_field_design.json` |
+| freeze | `src.freeze_field` | `configs/frozen_field.yaml` + `.sha1` (commit both before any scoring) |
+| scoring plan (dry run) and, later, scoring of the final design on the TEST slice | `src.shifted --score-field-adapted` | access-log lines, `logits_shifted[_flip].npz` of the test slice |
+| tables (later, from saved logits only) | `src.field_report --extension` | `field_report/field_adapted_table_A.csv`, `paired_bootstrap.csv`, `targets_extension.csv`, per-class, confusions, failure grid |
+
+Pre-registered before any Phase 4C number (config-only commits): `configs/field_split.yaml`, `configs/field_adapt.yaml`, `configs/field_calibration.yaml`, `configs/scoring_field.yaml`.
+The 4B plan `configs/frozen_final.yaml` and `configs/scoring.yaml` are not touched (the field-adapted scoring plan lives in `scoring_field.yaml` because `scoring.yaml` is hashed inside the frozen 4B plan).
+
+**Text.** The synthetic full notes are written from the class label, so a note with a symptom phrase leaks the answer (text-only reached F1 0.75 on field data: circular). Field-adapted models therefore use NO text (`FA_img`, init `r1b_bgmix_image`)
+or ONLY the crop-only note (`FA_fused`, init `r2_bgmix_fused`): the crop name, which a real user knows and which does not name the disease.
+
+**Selection.** Recipe grid R1-R5 (seed 42, validation slice only, not to be grown); rule v4: feasible (parameters <= 25 M, 1-thread latency <= 100 ms in one benchmark session at the recipe's own image size), best validation macro F1,
+keep those within 0.01, take the lowest latency. The winner is trained for seeds 42, 123, 456. The final design is chosen among single / single+flip / 3-seed ensemble / ensemble+flip on validation macro F1 after temperature (within 0.002, lowest latency; the 0.002 is my assumption, mirroring rule v3).
+Temperature: one scalar per seed on the validation slice, plus 5-fold cross-fitting by cluster for an honest estimate. "Not sure": lowest tau with accuracy on answered >= 0.80, else coverage 0.60 (a lower bar than the lab-only 0.98 because field accuracy is lower; a choice, not a finding). High-cost bias: same grid and rule as 4B. Strict metrics (abstention = miss) are the headline; every selective number carries its coverage.
+
+### Honesty points (for the report)
+* **This is an extension beyond the brief's rule.** Field-adapted numbers must never replace the lab-only headline.
+* **The held-out slice is small** (about 30 % of the field photos) **and some classes are too small** for a held-out estimate: they are listed in `configs/field_split_small_classes.txt` and excluded from the test macro averages. Confidence intervals will be wide, especially for high-cost classes.
+* The text channel for field images is crop-only because full notes leak the label.
+* **A temperature fitted on field validation images may or may not carry over to the test slice.** Whether ECE reaches 0.10 there is unknown until the single look; nothing here implies that it will.
+* **The recipe, the temperature, the bias and the threshold share the validation slice**, so validation numbers are optimistic; cross-fitting reduces, not removes, this.
+* Lab-only designs are scored on the full field set (their test-slice numbers are a subset of the same saved logits); the field-adapted models never saw any test-slice image.
+* INT8 for field-adapted models is future work.
+
+### Compute plan (ESTIMATES for a Kaggle T4 session with 2 CPU cores; not measured, expect +-50 %; whole notebook about 1.5-2 h)
+| Cell | Estimate |
+|---|---|
+| clone, pip, locate datasets, restore + verify | 8-12 min |
+| field split (hashing about 3k images, clustering) | 2-4 min |
+| recipe grid, 10 runs (about 100 steps x 10 epochs each, CPU-bound augmentation; R5 at 224 px is the slowest) | 45-70 min |
+| grid table + latency timing (one session) | 2-3 min |
+| winner at seeds 123 and 456 (seed 42 is the grid run) | 10-15 min |
+| temperature, cross-fitting, ensembles and flip timing, final design | 6-10 min |
+| freeze, dry run of the scoring plan, final tables, zip | 3-5 min |
+
+### Run on Kaggle (Phase 4C)
+1. New notebook, upload `notebooks/04c_field_adaptation.ipynb`; Accelerator **GPU T4**, **Internet On**. Add **PlantVillage** (with `segmented`), **PlantDoc** and the 4B results dataset **`phase-4b-results`**. (PlantDoc is needed here for the split and the train/validation slices; do not set `PHASE4B_NO_PLANTDOC`.)
+2. Edit `REPO_URL` in cell 1 (branch `phase4c-field-adaptation` is cloned). Run all cells in order. The dataset cell stops unless the access log has exactly 31 lines.
+3. After the freeze cell, download the zip and commit `configs/frozen_field.yaml`, `configs/frozen_field.sha1`, `configs/field_split.sha1` and `configs/field_split_small_classes.txt`.
+4. Later and separately, after the owner's go-ahead: `python -m src.shifted --score-new-designs --yes-score-once` (lab-only, full set) and `python -m src.shifted --score-field-adapted --yes-score-once` (field-adapted, test slice), then `python -m src.field_report --extension`.
+
 ## Run on Kaggle
 Settings: **Accelerator = GPU**, **Internet = ON** (ImageNet weights download once). Add PlantVillage and PlantDoc as
 inputs. Add your uploaded Phase 1 results as a second input (see below).
@@ -388,6 +446,8 @@ point v2 invariants (ID-test and PlantDoc values never change the winner); Paret
 combined dataset (INT8 artifacts, expected counts).
 
 Phase 4B adds: calibration recovering a known temperature, ECE of a perfectly calibrated toy case, a leak-free calibration/check split, a monotone selective threshold fixed by its rule, ensembles that average probabilities and sum parameters and latency, flip-TTA that doubles latency, the documented high-cost bias choice, a toy OOD case, a deterministic hval whose default corruptions stay byte-identical, the frozen-plan hash guard, `field_report` on fake logits (CI width, strict vs selective, the "scored N designs" line), stress helpers, loading older logits files, and isolation of every Phase 4B module from `shifted.py` and PlantDoc.
+
+Phase 4C adds: a split whose slices are disjoint, grouped by near-duplicate cluster, stratified, with the small-class rule and a hash guard; a loader that refuses the test slice for every caller but `src.shifted`; dataloaders that never contain a test-slice id; recipe runs on a tiny fake dataset (checkpoint, validation logits, crop-only notes, registered field/lab mix); selection v4 and the final-design rule on toy tables; cross-fitted temperature on synthetic logits; the frozen-field hash guard; the field-adapted dry run (nothing written) and the once-only scoring of the test slice; the report extension on fake logits (same images for every row, intervals, paired bootstrap, excluded classes, the "N designs scored" line); isolation of the training, selection and calibration modules from `src.shifted`.
 
 ## Reproducibility
 Fixed seeds (python, numpy, torch; cuDNN deterministic), config saved with every run (`config_used.json`), a config
