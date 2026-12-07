@@ -1,0 +1,55 @@
+# PRE-REGISTERED field-adaptation experiment (Phase 4C, a DISCLOSED EXTENSION). Registered 2026-12-07, written before any Phase 4C number was produced.
+# Beyond the brief's rule: "the shifted test set is never used for training or tuning". Reported as an extension, always labelled "field-adapted".
+# Lab-only designs (Phases 2-4B) are NOT retrained and stay the brief-compliant headline.
+#
+# DATA: training uses the field TRAIN slice (configs/field_split.yaml) plus PlantVillage TRAIN images. Selection, temperature, threshold and bias use the
+# field VALIDATION slice only. The field TEST slice is read only by src.shifted.
+
+field_adapt:
+  text:                                   # HONEST NOTE: synthetic full notes are written from the class label, so a symptom note leaks the answer on field images
+    image_models: no text
+    fused_models: crop-only note (the crop name; it does not name the disease; the existing `crop_only` note mode). Never the full symptom note, in training or evaluation.
+  inits:                                  # per seed, from Phase 4A checkpoints (the seed-s model starts from the seed-s checkpoint)
+    FA_img:   {from: r1b_bgmix_image, modality: image}
+    FA_fused: {from: r2_bgmix_fused,  modality: both, text_mode: crop_only}
+  recipes:                                # the whole grid: 2 inits x 5 recipes = 10 runs, seed 42, VALIDATION slice only. Not to be grown.
+    R1: {trainable: all,              field_fraction: 0.5, lr: 1.0e-4, image_size: 160}
+    R2: {trainable: all,              field_fraction: 0.8, lr: 1.0e-4, image_size: 160}
+    R3: {trainable: all,              field_fraction: 0.5, lr: 3.0e-5, image_size: 160}
+    R4: {trainable: last_two_blocks,  field_fraction: 0.5, lr: 1.0e-4, image_size: 160}
+    R5: {trainable: all,              field_fraction: 0.5, lr: 1.0e-4, image_size: 224}
+  trainable_definitions:
+    all: every parameter
+    last_two_blocks: the last two child modules of `model.features` plus every parameter outside `model.features` (head, text encoder, fusion); everything else frozen (BatchNorm statistics of frozen blocks stay in eval mode)
+  common:
+    optimizer: AdamW
+    schedule: cosine to zero over the planned steps (lr in each recipe is the peak)
+    epochs: 10
+    epoch_definition: ceil(N_field_train / (batch_size * field_fraction)) optimisation steps; each batch holds field_fraction field images and the rest PlantVillage-train images
+    batch_size: 32
+    selection_checkpoint: best field-VALIDATION macro F1 over epochs; patience 3 epochs
+    field_sampling: class-balanced (each field image drawn with probability proportional to 1 / (images of its class in the field TRAIN slice)), with replacement
+    lab_sampling: uniform over PlantVillage TRAIN
+    augmentation: the existing strong photometric group of configs/augment_strong.yaml (src/augment.py); no background replacement (PlantDoc has no masks)
+    label_smoothing: 0.1
+    amp: true
+    weight_decay: 1.0e-4
+    seed_for_recipe_search: 42
+  selection_v4:
+    where: field VALIDATION slice, seed 42, strict metrics (no abstention is applied at this stage)
+    feasible: parameters <= 25 M and 1-thread CPU latency <= 100 ms, measured in ONE benchmark session at the recipe's own image size (224 px roughly doubles the 160 px latency)
+    rule: among feasible runs take the best validation macro F1; keep every run within 0.01 of the best; among those take the lowest measured latency
+    tie: if still tied, the lower recipe number, then FA_img before FA_fused
+    report: the whole 10-run table and the winner
+  winner_runs: the winning (init, recipe) is then trained for seeds 42, 123 and 456 (seed 42 is the grid run itself; it is not trained twice)
+  final_field_design:                     # chosen on field VALIDATION macro F1 AFTER temperature (strict), reusing the Phase 4B ensemble and timing code
+    candidates: [single, single+flip, ens3, ens3+flip]
+    single: mean over the three seeds of the member's validation macro F1 (each with its own T)
+    ens3: the three seed models of the winner, probabilities averaged after each member's own T
+    feasibility: parameters summed over members <= 25 M; 1-thread latency summed over members (doubled with flip) <= 100 ms in one benchmark session
+    rule: best validation macro F1; keep those within 0.002; among those the lowest latency   # ASSUMPTION: the brief says "ties: lowest latency"; 0.002 matches rule v3
+  scoring_plan:                           # no scoring is run in this phase
+    score_only: the FINAL field design's members (3 (experiment, seed) pairs), on the held-out TEST slice only
+    experiment_names: fa_img_<recipe> / fa_fused_<recipe>
+    other_init: not scored unless the owner asks later
+  not_in_this_phase: [INT8 for field-adapted models (future work), any recipe outside this grid, any use of the field TEST slice]
