@@ -1,0 +1,32 @@
+# PRE-REGISTERED field-photo split (Phase 4C, a DISCLOSED EXTENSION beyond the brief's rule that the shifted set is never used for training).
+# Registered 2026-12-07, written before any Phase 4C number was produced.
+#
+# Three DISJOINT slices of the PlantDoc images of the 28 shared classes (the images that have served as the shifted set):
+#   train      : may be used for fine-tuning
+#   validation : may be used for recipe selection, temperature, "not sure" threshold, high-cost bias
+#   test       : read ONLY by src.shifted (once per experiment and seed). Never used for training, tuning, selection, calibration or thresholds.
+# The split step reads file names, folder labels and image pixels (for perceptual hashes). It reads no model output and no score.
+
+field_split:
+  population: PlantDoc images of the shared classes (class mapping in results/class_mapping.csv), all PlantDoc split folders together
+  image_id: the relative path "<split folder>/<class folder>/<file>" used elsewhere in the project
+  seed: 42
+  fractions: {train: 0.55, val: 0.15, test: 0.30}
+  stratify: class
+  grouped_by: near-duplicate clusters of perceptual hashes; every cluster stays entirely inside ONE slice
+  hashing: same settings and code as the Phase 1 duplicate grouping (data.phash_max_distance, data.phash_dihedral in the base config)
+  assignment: |
+    Clusters are the unit. Per class, clusters are ordered by sha1(f"{seed}:{smallest image_id of the cluster}"); the test slice
+    takes clusters from the front of that order until it holds at least round(0.30 * n_class) images (never fewer than 1 image,
+    and a cluster is never cut), then the validation slice does the same with round(0.15 * n_class) images (at least 1 if the class
+    has >= 6 images), and the remaining clusters form the train slice. A class's clusters are never moved after assignment.
+  small_class_rule:
+    min_images_for_test: 4          # a class with >= 4 images gets at least 1 image in TEST
+    at_most_goes_to_train_only: 3   # a class with <= 3 images goes entirely to TRAIN
+    consequence: those classes are listed as "too small for a held-out estimate" and are EXCLUDED from the test macro averages
+  cluster_conflict_rule: if a cluster spans two classes (a labelling clash), it is kept whole in one slice, chosen by the same hash order; the count is reported
+  outputs:
+    file: results/field_split.csv                 # columns: image_id, class, slice, cluster_id
+    hash_file: configs/field_split.sha1           # sha1 of the file, committed after the real run
+    small_classes_file: configs/field_split_small_classes.txt
+  report: [number of clusters, number of images in clusters of size > 1, images per slice and class, small classes, clusters spanning two classes]
