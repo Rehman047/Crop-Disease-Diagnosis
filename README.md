@@ -365,6 +365,50 @@ Temperature: one scalar per seed on the validation slice, plus 5-fold cross-fitt
 3. After the freeze cell, download the zip and commit `configs/frozen_field.yaml`, `configs/frozen_field.sha1`, `configs/field_split.sha1` and `configs/field_split_small_classes.txt`.
 4. Later and separately, after the owner's go-ahead: `python -m src.shifted --score-new-designs --yes-score-once` (lab-only, full set) and `python -m src.shifted --score-field-adapted --yes-score-once` (field-adapted, test slice), then `python -m src.field_report --extension`.
 
+## Phase 5: demo, model card, requirements traceability, report assets
+
+No training, no new design, no PlantDoc scoring. Everything reads the frozen plans (`configs/frozen_final.yaml`; `configs/frozen_field.yaml` if it exists) and saved result files.
+
+```
+src/export_demo.py     builds demo_bundle/ (weights, per-member temperature, bias b, tau, class list, quality thresholds, 12 PlantVillage TEST examples) and refuses to finish if the parity check fails
+app/engine.py          the inference engine (no Streamlit): preprocessing as in training, temperature -> average -> bias b -> tau, reasons, photo-quality checks, Grad-CAM, timing
+app/streamlit_app.py   the demo
+src/facts.py           small readers shared by the card, the table and the figures ("not yet scored" when a file is missing)
+src/model_card.py      MODEL_CARD.md from result files
+src/traceability.py    docs/requirements_traceability.md (requirement, evidence file, measured value, MET / NOT MET / NOT YET SCORED, stakeholders)
+src/report_figures.py  results/report_assets/*.png (300 dpi, 3.5 in wide), ablation / OOD / round tables as .md and .tex, FIGURE_INDEX.md
+requirements-demo.txt  the one extra package (streamlit); everything else is in requirements.txt
+```
+
+### Build the bundle and run the demo (CPU only)
+The bundle needs the checkpoints (`best.pt`, and `int8_model.pt` for the INT8 model), the frozen plans, the saved ID-test logits and the PlantVillage images (for the parity check, the quality thresholds and the examples).
+The easiest place to build it is the Kaggle session that already has them; download the zipped `demo_bundle/` and unzip it in the repo root on the laptop.
+```
+# where the results and checkpoints are (Kaggle: results/ restored from the result datasets with src.restore, see "Run on Kaggle")
+python -m src.export_demo --results results --pv-root "<PlantVillage folder that contains the class folders>" --out demo_bundle
+# on the laptop (Python 3.12, no GPU)
+pip install -r requirements.txt -r requirements-demo.txt
+streamlit run app/streamlit_app.py            # DEMO_BUNDLE=/path/to/demo_bundle if the folder is elsewhere
+```
+The exporter checks the frozen-plan hashes, runs one forward pass per member through the engine and compares it with the saved logits of 20 ID-test images (FP32 tolerance 1e-4; INT8 tolerance 0.05, because quantised kernels differ a little between CPUs). Tolerances are written to `bundle.json`. `--fp32-tol` can loosen the FP32 limit if logits saved on a GPU differ from the CPU in the 5th decimal; say so if you do.
+`demo_bundle/` is git-ignored (it holds weights).
+
+### What the app shows, and what it does not do
+* answer or NOT SURE with the reason (low confidence, members disagree; an out-of-distribution flag only if the frozen plan holds an energy threshold, which it does not today; a bad photo is named as a reason only when the answer is already NOT SURE and never changes the prediction)
+* calibrated confidence, top 3, a "high-cost disease: confirm with an agronomist" banner, photo-quality checks (blur, darkness, glare, size; thresholds fitted once from clean ID-validation images), Grad-CAM (FP32 models), measured latency on this machine next to the benchmark-session number (a different machine), the limits panel, and "compare with image only"
+* models offered: the lab-only final design, the lab-only single model, the INT8 model, and the field-adapted extension if `frozen_field.yaml` existed when the bundle was built (labelled as an extension that goes beyond the brief's rule)
+* all processing is in memory and offline; nothing is stored
+
+### Documents
+```
+python -m src.model_card --results results --out MODEL_CARD.md
+python -m src.traceability --results results --out docs/requirements_traceability.md
+python -m src.report_figures --results results --out results/report_assets
+```
+Every number comes from a result file; a number whose file does not exist yet prints "not yet scored". The brief's own text is not in the repository, so the targets are the ones in `configs/baseline.yaml` (`eval.targets`). Regenerate all three after the field report exists.
+
+Phase 5 tests (`tests/test_phase5_*.py`): the exporter's parity check (and its refusal on a mismatch), every "not sure" reason on toy inputs, the quality checks on blurred / dark / glared / tiny images, empty / very long / non-English notes, a corrupted weight file, the app with `streamlit.testing.v1.AppTest` with and without a field-adapted bundle (the upload is replaced by the bundled example picker), every number of the card and the table found in a source file (tiny fake results folder), "not yet scored" without the field report, and isolation from `shifted.py`.
+
 ## Run on Kaggle
 Settings: **Accelerator = GPU**, **Internet = ON** (ImageNet weights download once). Add PlantVillage and PlantDoc as
 inputs. Add your uploaded Phase 1 results as a second input (see below).

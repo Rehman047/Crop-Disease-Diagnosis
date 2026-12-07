@@ -120,7 +120,8 @@ def main():
                      "Nothing is uploaded or stored: photos are processed in memory.")
             st.write("Bundle built from git commit: " + str(eng.bundle.get("built_from_git_commit")))
         if models[mid]["extension"]:
-            st.info(EXT_SENTENCE)
+            st.info(EXT_SENTENCE + (" Its note channel was trained on crop-only notes (symptom words would leak the label), so only the crop name in a note is meaningful."
+                                    if any("fused" in m["design"] for m in models[mid]["members"]) else ""))
         else:
             st.caption("Lab-only model: never trained or tuned on field photos.")
 
