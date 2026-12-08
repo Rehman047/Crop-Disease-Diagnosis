@@ -176,8 +176,8 @@ Field-adapted results are an EXTENSION that goes beyond the brief's rule (the sh
 
 | Round | Design | Group | ID-test macro F1 | Distorted-val macro F1 | Field macro F1 |
 |---|---|---|---|---|---|
-| round one: image only | a0_image_only | lab-only | 0.996 +/- 0.001 (n=3) | 0.937 +/- 0.012 (n=3) | not yet scored |
-| round one: image + note | a1_image_text_full | lab-only | 0.997 +/- 0.001 (n=3) | 0.938 +/- 0.005 (n=3) | not yet scored |
+| round one: image only | a0_image_only | lab-only | 0.996 +/- 0.001 (n=3) | 0.937 +/- 0.012 (n=3) | 0.185 +/- 0.015 (n=3) (before T, metrics.json) |
+| round one: image + note | a1_image_text_full | lab-only | 0.997 +/- 0.001 (n=3) | 0.938 +/- 0.005 (n=3) | 0.227 +/- 0.013 (n=3) (before T, metrics.json) |
 | A5: fused single | r2_bgmix_fused | lab-only | 0.995 +/- 0.002 (n=3) | 0.989 +/- 0.001 (n=3) | 0.388 |
 | A5: final design | ENS_M | lab-only | 0.996 | 0.988 | 0.289 |
 | field-adapted (extension) | single | field-adapted | not yet scored | not yet scored | 0.721 |
@@ -210,6 +210,25 @@ Each cause below is a **hypothesis** supported (or not) by one cheap counterfact
 A wrong 'healthy' answer can cost a harvest; a wrong disease answer can lead to needless spraying. The demo therefore shows 'not sure', warns about high-cost diseases and about poor photos, and says it is not a substitute for an agronomist. No personal data is collected: photos are processed in memory and not stored. The code was written with the help of an AI coding tool and reviewed by the authors.
 
 
-## 11. How to report problems
+## 11. Findings the report must state
+
+Each item is built by code from the files named in it. 'not available' means the file or row is missing.
+
+(i) The frozen final design ENS_M scores LOWER on the PlantDoc field set than its own best single member r2_bgmix_fused: macro F1 0.289 against 0.388 on all 2922 images (high-cost recall 0.408 against 0.519; source results/field_report/field_metrics.csv, mean of 3 replicates for ENS_M and 3 for r2_bgmix_fused). On the 880-image held-out slice the same two scores are 0.305 and 0.407 (source results/field_report/targets_extension.csv).
+
+(ii) With its frozen max-softmax threshold, ENS_M answers a large share of the PlantDoc photos and is wrong on most of the ones it answers. replicate 0: coverage 0.995, accuracy on answered photos 0.333 (tau 0.158802); replicate 1: coverage 0.846, accuracy on answered photos 0.373 (tau 0.354306); replicate 2: coverage 0.718, accuracy on answered photos 0.382 (tau 0.460245). Source results/field_report/field_metrics.csv (columns sel_coverage, sel_selective_accuracy, tau). The threshold was fitted on lab-side validation images, not on field photos.
+
+(iii) Lab-only designs on the field set (results/field_report/targets.csv), target by target: high_cost_recall: met by none; not met by 19 of 19 listed design(s); shifted_macro_f1: met by none; not met by 19 of 19 listed design(s); params_m: met by ENS_M, ENS_S_r2_int8, r2_bgmix_fused; not met by 0 of 3 listed design(s); latency_ms: met by ENS_M, ENS_S_r2_int8, r2_bgmix_fused; not met by 0 of 3 listed design(s); ece: met by none; not met by 19 of 19 listed design(s). Field-adapted extension on the 880-image held-out slice (results/field_report/targets_extension.csv): high-cost recall 0.747 (target 0.90, NOT MET); macro F1 0.721 (target 0.75, NOT MET); ECE 0.055 (target 0.10, MET (interval clear)).
+
+(iv) These INT8 copies were not scored on the field set (rows in results/not_scored.csv): q1_int8_a1_image_text_full: INT8 copy collapsed in Phase 3: a broken model is not a field-robustness result; see its q2 repair; q1_int8_a4_mobilenet_v3_small: INT8 copy collapsed in Phase 3: not scored; see its q2 repair; q1_int8_e1_distill_mobilenet: INT8 copy collapsed in Phase 3: not scored; see its q2 repair.
+
+(v) tomato___spider mites has no image in the held-out test slice, so the test macro averages cover 27 classes (rows with support in results/field_report/per_class_field_adapted.csv; class named in configs/field_split_small_classes.txt). The report header says: "Held-out test slice: 880 images; classes without a test image (excluded from the test macro averages): ['tomato___spider mites']"
+
+(vi) The field-adapted model (single) reads a crop-only note (text mode 'crop_only' in results/runs/fa_fused_R5/seed_42/config_used.json; it names the crop, not the disease) and was trained on a slice of PlantDoc (image counts per split in results/field_split.csv: test 880, train 1603, val 439). This is an EXTENSION beyond the brief's rule that the shifted set is never used for training.
+
+(vii) The text channel is synthetic: the 500 test-set notes in results/text/notes_test_full.csv are generated from templates in configs/symptom_bank.yaml (symptom kinds: correct (329), missing (111), wrong (60)), not written by farmers. For r2_bgmix_fused, accuracy 0.998 falls by 0.008 when the note is removed and by 0.792 when the image is blanked (results/explain/modality_dominance.csv).
+
+
+## 12. How to report problems
 
 Open an issue in the project repository with the photo (if you are allowed to share it), the model chosen in the app and the answer shown.
