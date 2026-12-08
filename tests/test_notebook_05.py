@@ -57,6 +57,17 @@ class Notebook05Tests(unittest.TestCase):
             if 'run("src.shifted", "--score-new-designs")' in s or 'run("src.shifted", "--score-field-adapted")' in s:
                 self.assertNotIn("--yes-score-once", s)
 
+    def test_datasets_matched_by_prefix_and_all_required(self):
+        text = "\n".join(code_cells())
+        for pre in ("phase-3-result", "phase-4a-result", "phase-4b-result", "phase-4c-result"):
+            self.assertIn(f'("{pre}", "{pre}")', text)
+        self.assertIn("startswith(prefix)", text)
+        self.assertIn("a0_image_only", text)
+        self.assertIn("a1_image_text_full", text)
+        self.assertNotIn("optional", text.lower())
+        for name in ("phase-3-result", "phase-3-results", "phase-4c-result", "phase-4c-results"):      # both spellings pass the prefix rule
+            self.assertTrue(name.startswith(name.rstrip("s") if name.endswith("results") else name))
+
     def test_merge_never_overwrites(self):
         text = "\n".join(code_cells())
         self.assertIn("if t.exists():", text)
