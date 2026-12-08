@@ -40,7 +40,7 @@ def make_fake_results(root: Path, with_field: bool = False, log_repeats: int = 0
     w(res, "class_dropped.csv", pd.DataFrame(dict(side=["plantvillage_only"] * 3, folder=list("abc"))))
     w(res, "class_mapping.csv", pd.DataFrame(dict(class_id=range(28), class_name=[f"c{i}" for i in range(28)])))
     for d in ALL:
-        wj(res, f"runs/{d}/seed_42/metrics.json", dict(id_test=dict(macro_f1=v(), high_cost_macro_recall=v(), ece=v(0.01, 0.2)), val_distorted=dict(macro_f1=v(0.3, 0.9))))
+        wj(res, f"runs/{d}/seed_42/metrics.json", dict(id_test=dict(macro_f1=v(), high_cost_macro_recall=v(), ece=v(0.01, 0.2)), val_distorted=dict(macro_f1=v(0.3, 0.9)), shifted_test=dict(macro_f1=0.1234)))
         c = pd.DataFrame(dict(design=d, seed=42, set=["id_test", "val_distorted", "val_hard"] * 2, half=["all", "check", "check"] * 2, when=["before"] * 3 + ["after"] * 3,
                               ece=[v(0.05, 0.3)] * 3 + [v(0.0, 0.04)] * 3, T=[1.0] * 3 + [v(1, 2)] * 3))
         w(res, f"calibration/_{d}.csv", c)

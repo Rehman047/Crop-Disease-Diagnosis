@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .findings import findings_md
 from .facts import (NOT_YET, candidate_rows, chosen_b, ensemble_metric, f3, frozen_field_plan, frozen_plan, md_table, mean_std, pm, read_csv,
                     read_json, run_values)
 
@@ -155,7 +156,10 @@ def rounds_section(res, fp, ffp) -> str:
             g = g[g["group"] == group]
         return f3(g["macro_f1"].mean()) if len(g) else NOT_YET
     for label, d in (("round one: image only", "a0_image_only"), ("round one: image + note", "a1_image_text_full"), ("A5: fused single", "r2_bgmix_fused")):
-        rows.append([label, d, "lab-only", pm(run_values(res, d, "id_test", "macro_f1")), pm(run_values(res, d, "val_distorted", "macro_f1")), field(d, "lab-only")])
+        fv = field(d, "lab-only")
+        if fv == NOT_YET and run_values(res, d, "shifted_test", "macro_f1"):      # round one was scored in an earlier phase: its numbers are in metrics.json (before temperature)
+            fv = pm(run_values(res, d, "shifted_test", "macro_f1")) + " (before T, metrics.json)"
+        rows.append([label, d, "lab-only", pm(run_values(res, d, "id_test", "macro_f1")), pm(run_values(res, d, "val_distorted", "macro_f1")), fv])
     if fp:
         n = fp["final"]["name"]
         rows.append(["A5: final design", n, "lab-only", f3(ensemble_metric(res, n, "id_test", "macro_f1")), f3(ensemble_metric(res, n, "val_distorted", "macro_f1")), field(n, "lab-only")])
@@ -186,7 +190,8 @@ def build(res, fp, ffp) -> str:
              "\n## 9. Limitations and known failure cases\n\nThe class list is small and trained on lab photos; field photos are harder; the note channel is synthetic; thresholds were fitted on lab-side validation images only.\n\n", limitations_section(res),
              "\n## 10. Ethical considerations\n\nA wrong 'healthy' answer can cost a harvest; a wrong disease answer can lead to needless spraying. The demo therefore shows 'not sure', warns about high-cost diseases and about poor photos, and says it is not a substitute for an agronomist. "
              "No personal data is collected: photos are processed in memory and not stored. The code was written with the help of an AI coding tool and reviewed by the authors.\n",
-             "\n## 11. How to report problems\n\nOpen an issue in the project repository with the photo (if you are allowed to share it), the model chosen in the app and the answer shown.\n"]
+             "\n## 11. Findings the report must state\n\n" + findings_md(res, fp, ffp),
+             "\n## 12. How to report problems\n\nOpen an issue in the project repository with the photo (if you are allowed to share it), the model chosen in the app and the answer shown.\n"]
     return "\n".join(parts)
 
 

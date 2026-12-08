@@ -7,6 +7,7 @@ from pathlib import Path
 import pandas as pd
 import yaml
 from PIL import Image
+import matplotlib.pyplot as plt
 
 from src import model_card, report_figures, traceability
 from src.facts import NOT_YET, frozen_plan
@@ -71,6 +72,11 @@ class CardAndTraceTests(unittest.TestCase):
         self.assertIn("NOT YET SCORED", row)
         self.assertNotRegex(row, r"\d\.\d{3}")
 
+    def test_round_one_field_number_comes_from_metrics_json_when_no_field_report_exists(self):
+        row = [l for l in model_card.rounds_section(self.res, self.fp, None).splitlines() if "a0_image_only" in l][0]
+        self.assertIn("0.123 +/- 0.000 (n=1) (before T, metrics.json)", row)
+        self.assertNotIn(NOT_YET, row)
+
     def test_group_labels_and_extension_sentence(self):
         self.assertIn("lab-only", self.card)
         self.assertIn("EXTENSION that goes beyond the brief's rule", self.card)
@@ -130,6 +136,9 @@ class FigureTests(unittest.TestCase):
         self.assertAlmostEqual(dpi[0], 300, delta=1)
         for f in ("ood_auroc.tex", "ablation_A1.md", "ablation_A5a.tex", "rounds_summary.md"):
             self.assertTrue((out / f).exists(), f)
+        for f in ("pareto_distorted_val_f1_vs_latency", "reliability_before_after", "stress_curves_seen_vs_heldout", "risk_coverage", "shortcut_checks", "ood_auroc", "ablation_A1"):
+            self.assertTrue((out / f"{f}.csv").exists(), f"source table beside {f}")
+        self.assertGreaterEqual(min(plt.rcParams[k] for k in ("font.size", "axes.labelsize", "legend.fontsize", "xtick.labelsize", "ytick.labelsize")), 8)
         self.assertTrue(any("SKIPPED" in r[2] and "field" in r[0] for r in ix.rows))        # no field report: skipped with a message
         self.assertFalse((out / "field_results.png").exists())
 
