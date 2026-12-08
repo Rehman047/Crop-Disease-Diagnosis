@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from src.calibrate import softmax
 from src.data import build_transforms
@@ -24,6 +24,19 @@ GLARE_FLOOR = 0.05  # the glare threshold is never below 5% near-white pixels (a
 
 
 # ---------------------------------------------------------------------------------------------- photo quality (no training)
+def open_image(src) -> Image.Image:
+    """Open an uploaded file (path or file-like) and read all of it now. A file that is not an image, or is cut short, gives a ValueError with a plain message
+    (instead of a stack trace in the page)."""
+    try:
+        img = Image.open(src)
+        img.load()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, SyntaxError) as e:
+        raise ValueError("This file could not be read as a picture (it may not be an image, or the upload was cut short). Please choose a JPG or PNG leaf photo.") from e
+    if min(img.size) < 1:
+        raise ValueError("The picture has no pixels. Please choose another file.")
+    return img
+
+
 def quality_metrics(img: Image.Image) -> dict:
     """blur = variance of the Laplacian, brightness = mean grey level, glare = share of near-white pixels, min_side in pixels.
     Measured on a copy shrunk to at most 256 px so a 12-megapixel phone photo and a 256-px dataset image are comparable."""

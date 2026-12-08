@@ -13,7 +13,7 @@ import pandas as pd
 import streamlit as st
 from PIL import Image
 
-from app.engine import Engine
+from app.engine import Engine, open_image
 
 BUNDLE = Path(os.environ.get("DEMO_BUNDLE", ROOT / "demo_bundle"))
 EXAMPLE_NOTES = ["tomato, leaves have dark spots with yellow rings, started on the lower leaves after rain",
@@ -139,13 +139,17 @@ def main():
         if note.strip():
             st.caption("Notes are optional. " + NOTE_SENTENCE.format(effect=""))
         image = None
-        if up is not None:
-            image = Image.open(up)
-        elif pick != "(none)":
-            image = Image.open(BUNDLE / ex[int(pick.split(".")[0]) - 1]["file"])
-            st.caption(f"Example image: {ex[int(pick.split('.')[0]) - 1]['licence']}")
+        try:
+            if up is not None:
+                image = open_image(up)
+            elif pick != "(none)":
+                image = open_image(BUNDLE / ex[int(pick.split(".")[0]) - 1]["file"])
+                st.caption(f"Example image: {ex[int(pick.split('.')[0]) - 1]['licence']}")
+        except ValueError as e:
+            st.error(str(e))
+            image = None
         if image is not None:
-            st.image(image, caption="your photo", use_container_width=True)
+            st.image(image, caption="your photo", width="stretch")
     with right:
         if image is None:
             st.info("Upload a photo or pick an example to begin.")

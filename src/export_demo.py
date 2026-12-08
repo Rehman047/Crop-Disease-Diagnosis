@@ -21,8 +21,17 @@ import yaml
 from PIL import Image
 
 FP32_TOL, INT8_TOL = 1e-4, 0.05
+MIN_AGREEMENT = 0.95          # a wider tolerance is never accepted if the predicted class changes on more than 5% of the checked images
 LICENCE = ("PlantVillage (Hughes & Salathe 2015); the distributor of the copy used lists it as CC0 1.0 (public domain). "
            "Check the licence file of your own copy before redistributing.")
+
+
+def present(df: pd.DataFrame, pv_root, only_present: bool) -> pd.DataFrame:
+    """With only_present, keep rows whose image file exists under pv_root (for a partial local copy of the dataset); otherwise all rows."""
+    if not only_present:
+        return df
+    keep = [(Path(pv_root) / p).exists() for p in df["path"]]
+    return df[keep]
 
 
 def sha1_file(p) -> str:
@@ -107,9 +116,9 @@ def class_list(results, hc_names: list) -> list:
     return [dict(id=int(r.class_id), name=r.class_name, readable=f"{str(r.crop).title()}: {r.condition}", high_cost=r.class_name in hc_names) for r in m.itertuples()]
 
 
-def quality_thresholds(results, pv_root, out: Path, n: int = 400) -> dict:
+def quality_thresholds(results, pv_root, out: Path, n: int = 400, only_present: bool = False) -> dict:
     from app.engine import fit_quality_thresholds, quality_metrics
-    val = pd.read_csv(Path(results) / "splits" / "val.csv")
+    val = present(pd.read_csv(Path(results) / "splits" / "val.csv"), pv_root, only_present)
     rows = val.iloc[np.linspace(0, len(val) - 1, min(n, len(val))).astype(int)]
     th = fit_quality_thresholds([quality_metrics(Image.open(Path(pv_root) / p)) for p in rows["path"]])
     th["source"] = "clean ID-validation images (results/splits/val.csv), every k-th row"
@@ -117,9 +126,9 @@ def quality_thresholds(results, pv_root, out: Path, n: int = 400) -> dict:
     return th
 
 
-def copy_examples(results, pv_root, out: Path, n: int = 12) -> list:
+def copy_examples(results, pv_root, out: Path, n: int = 12, only_present: bool = False) -> list:
     """12 PlantVillage TEST images, one per class (high-cost classes first). Never PlantDoc."""
-    test = pd.read_csv(Path(results) / "splits" / "test.csv")
+    test = present(pd.read_csv(Path(results) / "splits" / "test.csv"), pv_root, only_present)
     hc = set(_hc_names())
     first = test.groupby("class_name").head(1)
     first = pd.concat([first[first["class_name"].isin(hc)], first[~first["class_name"].isin(hc)]]).head(n)
@@ -138,7 +147,7 @@ def _hc_names() -> list:
 
 
 # ---------------------------------------------------------------------------------------------- parity check
-def parity_check(out: Path, results, pv_root, n: int = 20, fp32_tol: float = FP32_TOL, int8_tol: float = INT8_TOL) -> list:
+def parity_check(out: Path, results, pv_root, n: int = 20, fp32_tol: float = FP32_TOL, int8_tol: float = INT8_TOL, only_present: bool = False) -> list:
     """Engine logits vs saved ID-test logits for the first n images of each member. Returns rows; raises SystemExit when one exceeds its tolerance."""
     from app.engine import Engine
     from .text import TextSource
@@ -158,23 +167,29 @@ def parity_check(out: Path, results, pv_root, n: int = 20, fp32_tol: float = FP3
                 continue
             z = np.load(f, allow_pickle=True)                       # our own file; older phases saved paths as an object array
             src = TextSource(dict(m["cfg"]["text"], bank_path="configs/symptom_bank.yaml"), mapping, train=False)
-            diffs = []
-            for i in range(min(n, len(z["paths"]))):
+            diffs, agree = [], []
+            idx = [i for i in range(len(z["paths"])) if not only_present or (Path(pv_root) / str(z["paths"][i])).exists()][:n]
+            if not idx:
+                raise SystemExit(f"PARITY CHECK FAILED: none of the saved ID-test images of {m['design']}@{m['seed']} exist under {pv_root}.")
+            for i in idx:
                 path = str(z["paths"][i])
                 ids, mask, _ = src(test.loc[path, "crop"], test.loc[path, "condition"], path)
                 lg = eng.member_logits(mid, k, Image.open(Path(pv_root) / path), ids, mask)[0]
                 diffs.append(float(np.abs(lg - z["logits"][i]).max()))
+                agree.append(int(np.argmax(lg) == np.argmax(z["logits"][i])))
             tol = int8_tol if m["int8"] else fp32_tol
-            rows.append(dict(model=mid, design=m["design"], seed=m["seed"], n=len(diffs), max_abs_diff=max(diffs), tolerance=tol, ok=max(diffs) <= tol, note=""))
+            share = float(np.mean(agree))
+            rows.append(dict(model=mid, design=m["design"], seed=m["seed"], n=len(diffs), max_abs_diff=max(diffs), tolerance=tol, argmax_agreement=share,
+                             ok=max(diffs) <= tol and share >= MIN_AGREEMENT, note=""))
     bad = [r for r in rows if not r["ok"]]
     if bad:
         raise SystemExit("PARITY CHECK FAILED (the bundle is not finished): " + "; ".join(
-            f"{r['design']}@{r['seed']} max diff {r['max_abs_diff']:.2e} > {r['tolerance']:.0e}" for r in bad))
+            f"{r['design']}@{r['seed']} max diff {r['max_abs_diff']:.2e} (tolerance {r['tolerance']:.0e}), same predicted class on {r['argmax_agreement']:.0%} of {r['n']} images" for r in bad))
     return rows
 
 
 # ---------------------------------------------------------------------------------------------- main build
-def build_bundle(results, out, plan: dict, field_plan: dict, pv_root, runs=None, n_parity: int = 20, fp32_tol: float = FP32_TOL, int8_tol: float = INT8_TOL) -> dict:
+def build_bundle(results, out, plan: dict, field_plan: dict, pv_root, runs=None, n_parity: int = 20, fp32_tol: float = FP32_TOL, int8_tol: float = INT8_TOL, only_present: bool = False) -> dict:
     from .utils import git_commit
     results, out = Path(results), Path(out)
     runs = Path(runs) if runs else results / "runs"
@@ -195,8 +210,8 @@ def build_bundle(results, out, plan: dict, field_plan: dict, pv_root, runs=None,
         if "max_softmax" not in e["tau"]:
             raise SystemExit(f"{e['label']}: no max_softmax threshold in the frozen plan; refusing to export.")
         e["members"] = [export_member(m, out, runs, classes) for m in e["members"]]
-    th = quality_thresholds(results, pv_root, out)
-    examples = copy_examples(results, pv_root, out)
+    th = quality_thresholds(results, pv_root, out, only_present=only_present)
+    examples = copy_examples(results, pv_root, out, only_present=only_present)
     (out / "classes.json").write_text(json.dumps(classes, indent=1))
     from .facts import limits_facts
     fused = next((m["design"] for e in entries.values() for m in e["members"] if "fused" in m["design"] or "text" in m["design"]), None)
@@ -205,11 +220,11 @@ def build_bundle(results, out, plan: dict, field_plan: dict, pv_root, runs=None,
     energy = "not in the frozen plan: no out-of-distribution flag is shown"
     bundle = dict(built_from_git_commit=git_commit(), frozen_final_sha1=fp.get("_sha1"), frozen_field_sha1=(field_plan or {}).get("_sha1"),
                   classes=classes, models=entries, energy_flag=energy, n_examples=len(examples), quality_thresholds_file="quality_thresholds.json",
-                  parity_tolerances=dict(fp32=fp32_tol, int8=int8_tol), hc_classes_in_list=[c["name"] for c in classes if c["high_cost"]],
+                  parity_tolerances=dict(fp32=fp32_tol, int8=int8_tol), images_subset=("only images present in a partial local copy of the dataset" if only_present else "all"), hc_classes_in_list=[c["name"] for c in classes if c["high_cost"]],
                   hc_missing=[n for n in _hc_names() if n not in [c["name"] for c in classes]])
     (out / "bundle.json").write_text(json.dumps(bundle, indent=1))
     try:
-        rows = parity_check(out, results, pv_root, n_parity, fp32_tol, int8_tol)
+        rows = parity_check(out, results, pv_root, n_parity, fp32_tol, int8_tol, only_present)
     except SystemExit:
         (out / "bundle.json").unlink()
         raise
@@ -235,6 +250,8 @@ def main():
     ap.add_argument("--pv-root", required=True, help="PlantVillage folder that contains the class folders (the same one used for training)")
     ap.add_argument("--out", default="demo_bundle")
     ap.add_argument("--fp32-tol", type=float, default=FP32_TOL)
+    ap.add_argument("--int8-tol", type=float, default=INT8_TOL)
+    ap.add_argument("--only-present", action="store_true", help="the dataset copy is partial: use only the images that exist (parity check, thresholds, examples). The check still runs.")
     a = ap.parse_args()
     plan = dict(require_frozen())
     plan = dict(frozen_plan=plan["frozen_plan"])
@@ -244,7 +261,7 @@ def main():
     if Path(FF).exists():
         field = require_frozen_field()
         field["_sha1"] = sha1_file(FF)
-    b = build_bundle(a.results, a.out, plan, field, a.pv_root, a.runs, fp32_tol=a.fp32_tol)
+    b = build_bundle(a.results, a.out, plan, field, a.pv_root, a.runs, fp32_tol=a.fp32_tol, int8_tol=a.int8_tol, only_present=a.only_present)
     print(f"wrote {a.out}/ with models {list(b['models'])}; parity ok for {len(b['parity'])} members.")
 
 

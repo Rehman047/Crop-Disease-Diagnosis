@@ -11,3 +11,4 @@ phase4c_partial.zip
 phase4c_results.zip
 # Phase 5: the demo bundle holds model weights; it is built on a machine that has the checkpoints and never committed
 demo_bundle/
+demo_bundle.zip

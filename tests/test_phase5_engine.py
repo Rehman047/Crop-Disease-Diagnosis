@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageFilter
 
-from app.engine import (Engine, check_quality, combine_members, decide, fit_quality_thresholds, member_probs, quality_metrics)
+from app.engine import (Engine, check_quality, combine_members, decide, fit_quality_thresholds, member_probs, open_image, quality_metrics)
 from tests.phase5_fixture import Tmp, make_bundle, make_results, fake_plan
 from src.export_demo import build_bundle
 
@@ -98,6 +98,41 @@ class EngineTests(unittest.TestCase):
                 lg = self.eng.member_logits("lab_final", k, Image.open(self.pv / r.path), ids, mask)[0]
                 self.assertLess(np.abs(lg - z["logits"][i]).max(), 1e-4)
         self.assertTrue(all(r["ok"] for r in self.bundle["parity"]))
+
+    def test_partial_dataset_copy_needs_only_present_and_the_check_still_runs(self):
+        t = Tmp()
+        res, pv = make_results(t.root)
+        for f in sorted(pv.glob("tomato_late_blight/*.jpg"))[:6]:        # a partial copy: some images are missing
+            f.unlink()
+        with self.assertRaises(Exception):                                 # without the option a missing image is an error
+            build_bundle(res, t.root / "b1", fake_plan(), None, pv)
+        b = build_bundle(res, t.root / "b2", fake_plan(), None, pv, only_present=True)
+        self.assertEqual(b["images_subset"], "only images present in a partial local copy of the dataset")
+        self.assertTrue(all(r["ok"] and (r["n"] or 0) > 0 for r in b["parity"] if r["note"] == ""))
+        # the check still catches a wrong logit on a partial copy
+        f = res / "runs" / "d_fused" / "seed_42" / "logits_id_test.npz"
+        z = dict(np.load(f, allow_pickle=True)); z["logits"] = z["logits"] + 0.01; np.savez_compressed(f, **z)
+        with self.assertRaises(SystemExit):
+            build_bundle(res, t.root / "b3", fake_plan(), None, pv, only_present=True)
+
+    def test_open_image_gives_a_plain_message_for_bad_files(self):
+        import io
+        with self.assertRaises(ValueError) as c:
+            open_image(io.BytesIO(b"this is a text file, not a picture"))
+        self.assertIn("could not be read as a picture", str(c.exception))
+        buf = io.BytesIO()
+        self.img.save(buf, "JPEG")
+        with self.assertRaises(ValueError):                                    # an upload that was cut short
+            open_image(io.BytesIO(buf.getvalue()[: len(buf.getvalue()) // 2]))
+        ok = open_image(io.BytesIO(buf.getvalue()))
+        self.assertEqual(ok.size, self.img.size)
+
+    def test_odd_picture_modes_and_sizes_do_not_crash(self):
+        for im in (self.img.convert("RGBA"), self.img.convert("L"), self.img.convert("P"), self.img.convert("CMYK"), Image.new("RGB", (1, 1), (10, 200, 30))):
+            r = self.eng.predict(im, "", "lab_final")
+            self.assertIn(r["status"], ("ANSWER", "NOT SURE"))
+        tiny = self.eng.predict(Image.new("RGB", (1, 1)), "", "lab_final")
+        self.assertIn("size", tiny["quality"]["failed"])
 
     def test_exporter_refuses_when_logits_do_not_match(self):
         t = Tmp()
