@@ -1,0 +1,128 @@
+frozen_field_plan:
+  crossfit_ece:
+    '123':
+      folds: 5
+      mean: 0.11032746217469011
+      pooled: 0.04562792997176408
+      std: 0.019931786295238563
+    '42':
+      folds: 5
+      mean: 0.1282802853553569
+      pooled: 0.05935708765962324
+      std: 0.033452149581933814
+    '456':
+      folds: 5
+      mean: 0.1318234780774853
+      pooled: 0.0682814076445122
+      std: 0.01109943054626185
+  experiment: fa_fused_R5
+  final_design:
+    kind: single
+    members:
+    - experiment: fa_fused_R5
+      seed: 42
+    - experiment: fa_fused_R5
+      seed: 123
+    - experiment: fa_fused_R5
+      seed: 456
+    members_scored_on_test:
+    - experiment: fa_fused_R5
+      seed: 42
+    - experiment: fa_fused_R5
+      seed: 123
+    - experiment: fa_fused_R5
+      seed: 456
+    name: single
+    tta_flip: false
+  git_commit: 551064836629e0614cdaf6ffbbb1dff95c68f8a6
+  hashes:
+    field_adapt.yaml: e020c045f296a5b2ecd96d58ac1619e09308ddce
+    field_calibration.yaml: 352bfac4eb2a343b159126746dbe80571e6dc3d8
+    field_split.sha1: a76cb365669a3cc525a8aebf42ad63e7a58be25a
+    field_split.yaml: f1103ba45b2c115bece91d8102b87f58d610def0
+    field_split_csv: 9e4b0369ec4bc3523bfffc4d49c8e6bf88d175ff
+    field_split_small_classes.txt: 8c367e92809f9cafd4e13e54b9f59445c8b9a9d5
+    final_field_design_json: 747e29dc56d80d95bd705ea3dcf282f8f69944a9
+    frozen_final.sha1: 77b1885ce97e041e469a4c93af1b2e202906ae94
+    grid_table: 2eb1beb2b6f026462f3e0e94cf7815fb9a861e29
+    scoring_field.yaml: 3fc2f35c292a6dbd3836254136cdda93314c7689
+  operating_point:
+  - b: 1.0
+    replicate: 0
+    taus:
+      entropy:
+        rule: accuracy_target
+        tau: -1.1346095100053994
+      margin:
+        rule: accuracy_target
+        tau: 0.29441489357260797
+      max_softmax:
+        rule: accuracy_target
+        tau: 0.5837151138054005
+  - b: 0.0
+    replicate: 1
+    taus:
+      entropy:
+        rule: accuracy_target
+        tau: -1.6739784660652384
+      margin:
+        rule: accuracy_target
+        tau: 0.1322140870175681
+      max_softmax:
+        rule: accuracy_target
+        tau: 0.44450478891108974
+  - b: 2.0
+    replicate: 2
+    taus:
+      entropy:
+        rule: accuracy_target
+        tau: -1.1554172122470203
+      margin:
+        rule: accuracy_target
+        tau: 0.2098955704689364
+      max_softmax:
+        rule: accuracy_target
+        tau: 0.5268408356636158
+  recipe:
+    init: FA_fused
+    recipe: R5
+  statement: Field-adapted EXTENSION, beyond the brief's rule. Written before any
+    scoring of the field-adapted models. Nothing here used the field TEST slice.
+  temperatures:
+    fa_fused_R5@123: 0.703931
+    fa_fused_R5@42: 0.749901
+    fa_fused_R5@456: 0.741635
+  validation_candidates:
+  - accuracy: 0.737282
+    ece_after: 0.055308
+    feasible: true
+    hc_recall: 0.674513
+    latency_ms: 46.909593
+    name: single
+    params_m: 4.712088
+    val_f1: 0.73504
+  - accuracy: 0.728929
+    ece_after: 0.06676
+    feasible: true
+    hc_recall: 0.660577
+    latency_ms: 97.622271
+    name: single+flip
+    params_m: 4.712088
+    val_f1: 0.726751
+  - accuracy: 0.753986
+    ece_after: 0.06233
+    feasible: false
+    hc_recall: 0.660844
+    latency_ms: 137.20786
+    name: ens3
+    params_m: 14.136264
+    val_f1: 0.757152
+  - accuracy: 0.751708
+    ece_after: 0.056494
+    feasible: false
+    hc_recall: 0.670459
+    latency_ms: 290.156169
+    name: ens3+flip
+    params_m: 14.136264
+    val_f1: 0.752553
+  version: v4-field
