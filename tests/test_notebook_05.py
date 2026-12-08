@@ -37,7 +37,10 @@ class Notebook05Tests(unittest.TestCase):
         text = "\n".join(code_cells())
         for n in ("== 31", "== 52", "== 55"):
             self.assertIn(n, text)
-        self.assertIn("Expected log lines after scoring: 52", text)
+        self.assertIn("Expected log lines after scoring: 51", text)
+        self.assertIn("Expected log lines after: 54", text)
+        self.assertNotIn("Expected log lines after scoring: 52", text)
+        self.assertNotIn("Expected log lines after: 55", text)
 
     def test_31_line_assert_comes_before_any_src_module_is_run(self):
         cells = code_cells()
@@ -76,3 +79,27 @@ class Notebook05Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnitsTests(unittest.TestCase):
+    """src.shifted prints data rows (header excluded); the notebook's log_lines() counts file lines (header included)."""
+
+    def test_tool_numbers_are_rows_and_file_numbers_are_file_lines(self):
+        cs = code_cells()
+        lab = next(s for s in cs if 'run("src.shifted", "--score-new-designs")' in s)
+        fld = next(s for s in cs if 'run("src.shifted", "--score-field-adapted")' in s)
+        self.assertIn("Access log lines before: 30", lab)
+        self.assertIn("Expected log lines after scoring: 51", lab)
+        self.assertIn("Expected log lines after: 54", fld)
+        self.assertIn("rows", lab.lower() + fld.lower())
+        real_lab = next(s for s in cs if "RUN_LAB_SCORING = False" in s)
+        real_fld = next(s for s in cs if "RUN_FIELD_SCORING = False" in s)
+        self.assertIn("log_lines() == 31", real_lab), self.assertIn("log_lines() == 52", real_lab)
+        self.assertIn("log_lines() == 52", real_fld), self.assertIn("log_lines() == 55", real_fld)
+        self.assertIn("FILE LINES", real_lab + real_fld)
+
+    def test_the_printed_numbers_match_what_shifted_computes(self):
+        src = (Path(__file__).resolve().parents[1] / "src" / "shifted.py").read_text()
+        self.assertIn("len(pd.read_csv(results_dir(cfg0) / ACCESS_LOG))", src)                      # rows, header excluded
+        self.assertIn("Expected log lines after scoring: {before + len(todo)}", src)
+        self.assertIn("Expected log lines after: {before + lab_todo + len(fa_todo)}", src)
