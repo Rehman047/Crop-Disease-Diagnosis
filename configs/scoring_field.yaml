@@ -1,0 +1,17 @@
+# Scoring plan of the FIELD-ADAPTED extension (Phase 4C). Registered 2026-12-07, written before any Phase 4C number was produced.
+# A SEPARATE file on purpose: configs/scoring.yaml is hashed inside the frozen Phase 4B plan and is not edited.
+# This file only decides what `python -m src.shifted --score-field-adapted` PLANS (dry run) and may execute (--yes-score-once).
+# Nothing is scored in Phase 4C itself.
+
+scoring_field:
+  field_adapted:
+    experiments: members of the FINAL field design in configs/frozen_field.yaml (named fa_img_<recipe> / fa_fused_<recipe>), one (experiment, seed) key each
+    images: the held-out field TEST slice only (results/field_split.csv, slice == test), through the once-only guard
+    saves: plain and horizontally flipped logits in the single pass (logits_shifted.npz, logits_shifted_flip.npz)
+    selected_on: field_val_macro_f1            # accepted in addition to id_val_macro_f1 for these runs only
+    other_init: not scored unless the owner asks later
+  lab_only:
+    plan: configs/scoring.yaml (unchanged)
+    images: the FULL field set, once each, exactly as planned in Phase 4B
+    on_test_slice: computed later by selecting the test-slice rows of those saved logits (no new look)
+  expected_log_lines: 31 now (header + 30 rows) + new lab-only pairs + 3 field-adapted pairs (one per seed of the final design)

@@ -18,7 +18,7 @@ import torch
 from PIL import Image
 
 from .data import LeafDataset, _loader, build_transforms, plantdoc_class_folders, prepare_data
-from .evaluate import full_metrics, load_checkpoint, predict, save_logits
+from .evaluate import full_metrics, load_checkpoint, save_logits
 from .metrics import resolve_high_cost
 from .text import TextSource, write_audit_csv
 from .utils import config_hash, get_device, git_commit, load_json, results_dir, run_dir, save_json
@@ -91,10 +91,46 @@ def build_shifted_test(bundle, cfg, seed: int = 0):
     return df, _loader(ds, cfg, shuffle=False, seed=seed)
 
 
+def field_test_frame(results, sha_path: str = None) -> pd.DataFrame:
+    """The held-out field TEST slice (Phase 4C). src.field_data accepts this call only because the caller module is src.shifted."""
+    from .field_data import load_slice
+    return load_slice("test", results, sha_path)
+
+
+def build_field_test(bundle, cfg, seed: int = 0):
+    """Loader over the field TEST slice only (the images of results/field_split.csv with slice == test)."""
+    df = field_test_frame(results_dir(cfg))
+    modality = cfg["model"].get("modality", "image")
+    transform = build_transforms(cfg["data"]["image_size"], train=False) if modality in ("image", "both") else None
+    text = TextSource(cfg["text"], bundle.mapping, train=False) if modality in ("text", "both") else None
+    return df, _loader(LeafDataset(df, bundle.plantdoc_root, transform, text), cfg, shuffle=False, seed=seed)
+
+
 # ----------------------------------------------------------------------------------------------
 # Scoring
 # ----------------------------------------------------------------------------------------------
-def score_shifted(model, ckpt_path, cfg, bundle, seed: int, selected_on, reason=None, device=None) -> dict:
+@torch.no_grad()
+def predict_both(model, loader, device) -> dict:
+    """Plain AND horizontally flipped view in ONE pass over the loader (each image is decoded once, so test-time augmentation is
+    post-processing of saved logits, never a second look at PlantDoc). Returns predict()'s dict plus `logits_flip`."""
+    from .model import forward_batch
+    model.eval()
+    probs, raw, flip, labels = [], [], [], []
+    for batch in loader:
+        lg, _ = forward_batch(model, batch, device)
+        fb = dict(batch)
+        fb["image"] = torch.flip(batch["image"], dims=[3])
+        lf, _ = forward_batch(model, fb, device)
+        raw.append(lg.float().cpu())
+        flip.append(lf.float().cpu())
+        probs.append(torch.softmax(lg.float(), dim=1).cpu())
+        labels.append(batch["label"])
+    probs, labels = torch.cat(probs).numpy(), torch.cat(labels).numpy()
+    return {"probs": probs, "labels": labels, "preds": probs.argmax(1), "logits": torch.cat(raw).numpy(),
+            "logits_flip": torch.cat(flip).numpy()}
+
+
+def score_shifted(model, ckpt_path, cfg, bundle, seed: int, selected_on, reason=None, device=None, subset=None) -> dict:
     """Score the shifted set once for ANY model object (FP32 or INT8). Guarded and logged.
 
     Both the FP32 and the INT8 paths go through this one function, so the guard, the log row (experiment, checkpoint
@@ -102,25 +138,30 @@ def score_shifted(model, ckpt_path, cfg, bundle, seed: int, selected_on, reason=
     `selected_on` is what the checkpoint's selection was based on; only ID-validation macro F1 is accepted.
     `device`: INT8 models must run on the CPU even when a GPU exists.
     """
-    if selected_on != "id_val_macro_f1":
-        raise RuntimeError("Refusing to touch the shifted set: this checkpoint was not selected on ID validation macro F1.")
+    ok = {"id_val_macro_f1"} | ({"field_val_macro_f1"} if subset == "test" else set())   # field-adapted runs: selected on field VALIDATION only
+    if selected_on not in ok:
+        raise RuntimeError("Refusing to touch the shifted set: this checkpoint was not selected on ID validation macro F1"
+                           + (" (or field validation macro F1 for a field-adapted run)." if subset == "test" else "."))
+    if subset not in (None, "test"):
+        raise ValueError("subset must be None (full shifted set) or 'test' (the held-out field slice)")
     check_shifted_once(cfg, seed, reason)
-    df, loader = build_shifted_test(bundle, cfg, seed)
+    df, loader = build_field_test(bundle, cfg, seed) if subset == "test" else build_shifted_test(bundle, cfg, seed)
     if cfg["model"].get("modality", "image") in ("text", "both"):   # audit: exactly the notes the model will see
         (results_dir(cfg) / "text").mkdir(exist_ok=True)
         write_audit_csv(df, cfg["text"], bundle.mapping,
-                        results_dir(cfg) / "text" / f"notes_shifted_{cfg['text']['mode']}.csv")
+                        results_dir(cfg) / "text" / f"notes_shifted{'_test' if subset == 'test' else ''}_{cfg['text']['mode']}.csv")
     # Log BEFORE scoring, so a crash mid-scoring still leaves a record that the set was touched.
     _append_access_log(cfg, dict(timestamp=dt.datetime.now().isoformat(timespec="seconds"),
                                  checkpoint=str(ckpt_path), seed=seed, experiment=cfg["experiment_name"],
                                  config_hash=config_hash(cfg), n_images=len(df), git_commit=git_commit(),
                                  reason=reason or ""))
-    pred = predict(model, loader, device or get_device())
+    pred = predict_both(model, loader, device or get_device())
     hc = resolve_high_cost(cfg, bundle.class_names)
     out = run_dir(cfg, seed)
     # Keep the raw logits of this ONE scoring: temperature scaling / rejection analyses (Prompt 4B) reuse them, so the
     # shifted set is never scored a second time just to get probabilities again.
     save_logits(pred, df["path"], out, "shifted")
+    save_logits(dict(pred, logits=pred["logits_flip"]), df["path"], out, "shifted_flip")       # same pass, same images
     return full_metrics(pred, bundle.class_names, hc, cfg["eval"]["ece_bins"], out, "shifted")
 
 
@@ -227,12 +268,15 @@ def planned_scorings(plan, eff, scoring, base, seeds, smoke, previous_results, o
 
 
 def score_new_designs(base, plan_path, eff_path, seeds, smoke, previous_results, only, execute: bool,
-                      scoring_path: str = SCORING_PATH) -> None:
+                      scoring_path: str = SCORING_PATH, require_frozen: bool = True) -> None:
     """ONE-TIME scoring of the new designs. Prints the guard state and the expected log size first; without `execute`
     it changes nothing (not even a folder). Each (experiment, seed) is scored at most once, through the guard."""
     import yaml
+    from .freeze import require_frozen as _require_frozen
     from .plan import experiment_config, load_plan
     from .quantize import load_efficiency
+    if require_frozen:                              # Phase 4B: no scoring (not even the dry run) before the plan is frozen and committed
+        _require_frozen()
     plan, eff = load_plan(plan_path), load_efficiency(eff_path)
     with open(scoring_path) as f:
         scoring = yaml.safe_load(f)["scoring"]
@@ -270,6 +314,78 @@ def score_new_designs(base, plan_path, eff_path, seeds, smoke, previous_results,
                                     src, sd, bundle, eff, prefix=prefix)
     after = len(pd.read_csv(results_dir(cfg0) / ACCESS_LOG))
     print(f"\nAccess log lines after: {after} (expected {before + len(todo)})")
+
+
+SCORING_FIELD_PATH = "configs/scoring_field.yaml"
+
+
+def field_split_counts(results) -> dict:
+    """{'full': N, 'test': n_test} read from the split file (no images)."""
+    d = pd.read_csv(Path(results) / "field_split.csv")
+    return dict(full=int(len(d)), test=int((d["slice"] == "test").sum()))
+
+
+def score_field_adapted(base, plan_path, seeds, smoke, previous_results, execute: bool, scoring_path: str = SCORING_PATH,
+                        frozen_field=None, require_frozen_lab: bool = True) -> list:
+    """Plan (dry run) or execute the ONE-TIME scoring of the field-adapted final design on the held-out TEST slice.
+
+    The dry run prints: every (experiment, seed) pair, on which images (full set or test slice), and the expected access-log size
+    (lab-only pairs not yet scored + field-adapted pairs). Lab-only designs are scored by `--score-new-designs` on the full set;
+    only the field-adapted members are executed here."""
+    import yaml
+    from .field_train import field_config, load_field_adapt
+    from .freeze import require_frozen as _require_frozen
+    from .freeze_field import require_frozen_field
+    from .plan import experiment_config, load_plan
+    from .quantize import EFFICIENCY_PATH, load_efficiency
+    fz = frozen_field if frozen_field is not None else require_frozen_field()
+    if require_frozen_lab:
+        _require_frozen()
+    fp = fz["frozen_field_plan"]
+    plan, eff = load_plan(plan_path), load_efficiency(EFFICIENCY_PATH)
+    with open(scoring_path) as f:
+        scoring = yaml.safe_load(f)["scoring"]
+    lab, skipped = planned_scorings(plan, eff, scoring, base, seeds, smoke, previous_results, None)
+    cfg0 = experiment_config(base, plan, scoring["fp32_designs"][0], smoke, previous_results, pretrained=False)
+    res = results_dir(cfg0)
+    counts = field_split_counts(res)
+    log = _read_access_logs(cfg0)
+    before = len(pd.read_csv(res / ACCESS_LOG)) if (res / ACCESS_LOG).exists() else 0
+    rows, fa_todo, lab_todo = [], [], 0
+    for name, sd in lab:
+        done = ((log["experiment"] == name) & (log["seed"].astype(str) == str(sd))).any()
+        rows.append(dict(experiment=name, seed=sd, images=f"full field set ({counts['full']})", kind="lab-only",
+                         status="REFUSED: already in the log" if done else "will score (via --score-new-designs)"))
+        lab_todo += 0 if done else 1
+    for m in fp["final_design"]["members_scored_on_test"]:
+        name, sd = m["experiment"], int(m["seed"])
+        done = ((log["experiment"] == name) & (log["seed"].astype(str) == str(sd))).any()
+        has = (res / "runs" / name / f"seed_{sd}" / "best.pt").exists()
+        rows.append(dict(experiment=name, seed=sd, images=f"held-out TEST slice ({counts['test']})", kind="field-adapted",
+                         status="REFUSED: already in the log" if done else ("skipped: no checkpoint yet" if not has else "will score")))
+        if not done and has:
+            fa_todo.append((name, sd))
+    print(pd.DataFrame(rows).to_string(index=False))
+    print(f"Access log lines before: {before}")
+    print(f"Expected log lines after: {before + lab_todo + len(fa_todo)}  (= {before} + {lab_todo} lab-only + {len(fa_todo)} field-adapted)")
+    if not execute:
+        print("\nDRY RUN: nothing was scored. Field-adapted members are scored with --yes-score-once; lab-only designs with --score-new-designs.")
+        return fa_todo
+    fa = load_field_adapt()
+    bundle = prepare_data(cfg0, verbose=False)
+    init, recipe = fp["recipe"]["init"], fp["recipe"]["recipe"]
+    for name, sd in fa_todo:
+        cfg = field_config(base, plan, init, recipe, fa, smoke, previous_results)
+        out = run_dir(cfg, sd)
+        ckpt = torch.load(out / "best.pt", map_location="cpu", weights_only=False)
+        model, _ = load_checkpoint(cfg, out / "best.pt", bundle.num_classes, get_device())
+        sh = score_shifted(model, out / "best.pt", cfg, bundle, sd, ckpt.get("selected_on"), None, subset="test")
+        metrics = load_json(out / "metrics.json") if (out / "metrics.json").exists() else {}
+        metrics["shifted_test"] = sh
+        save_json(metrics, out / "metrics.json")
+        print(f"[shifted/test-slice] {name} seed {sd}: macro-F1 {sh['macro_f1']:.4f}")
+    print(f"\nAccess log lines after: {len(pd.read_csv(res / ACCESS_LOG))}")
+    return fa_todo
 
 
 # ----------------------------------------------------------------------------------------------
@@ -349,7 +465,8 @@ if __name__ == "__main__":
     from .plan import BASE_PATH, PLAN_PATH
     from .quantize import EFFICIENCY_PATH
     ap = argparse.ArgumentParser(description="Score the new designs (scoring plan in configs/scoring.yaml) on PlantDoc, once each.")
-    ap.add_argument("--score-new-designs", action="store_true", required=True)
+    ap.add_argument("--score-new-designs", action="store_true")
+    ap.add_argument("--score-field-adapted", action="store_true", help="Phase 4C: plan (dry run) or score the field-adapted final design on the held-out TEST slice")
     ap.add_argument("--yes-score-once", action="store_true", help="really score (otherwise a dry run that changes nothing)")
     ap.add_argument("--base", default=BASE_PATH)
     ap.add_argument("--plan", default=PLAN_PATH)
@@ -359,4 +476,9 @@ if __name__ == "__main__":
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--previous-results", default=None, help="folder whose shifted_access_log.csv is also honoured")
     a = ap.parse_args()
-    score_new_designs(a.base, a.plan, a.efficiency, a.seeds, a.smoke, a.previous_results, a.only, a.yes_score_once)
+    if a.score_field_adapted:
+        score_field_adapted(a.base, a.plan, a.seeds, a.smoke, a.previous_results, a.yes_score_once)
+    elif a.score_new_designs:
+        score_new_designs(a.base, a.plan, a.efficiency, a.seeds, a.smoke, a.previous_results, a.only, a.yes_score_once)
+    else:
+        raise SystemExit("give --score-new-designs or --score-field-adapted")

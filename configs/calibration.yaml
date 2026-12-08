@@ -1,0 +1,50 @@
+# PRE-REGISTERED calibration, "not sure" and high-cost-adjustment rules, and the HARD validation set (hval). Phase 4B.
+# Registered 2026-12-06, written before any Phase 4B number was produced.
+#
+# DATA THESE RULES MAY READ: ID-validation images and their distorted (dval) / hard (hval) versions, in the CALIBRATION half to
+# FIT anything and the CHECK half to REPORT. Clean ID-test is for reporting. PlantDoc is never read.
+# HONESTY: hval is a LAB-MADE stand-in for harder conditions, not a copy of field photos. A temperature fitted on lab-made data
+# corrects lab-side miscalibration; it cannot be assumed to correct field overconfidence.
+
+calibration:
+  hard_val:                               # built from ID-VALIDATION images only; deterministic; one variant per source image
+    seed: 0
+    mix: {single: 0.40, composite: 0.35, background: 0.25}     # share of source images per kind (by hash of path, seed)
+    single:
+      severity: 5                         # maximum severity
+      types: [gaussian_blur, motion_blur, low_light, glare, jpeg, occlusion]
+    composite:
+      severity: 4                         # both operations at this severity, applied in the listed order
+      pairs: [[gaussian_blur, low_light], [motion_blur, jpeg], [glare, occlusion], [low_light, gaussian_noise], [defocus, jpeg]]
+    background:                           # leaf pasted on a new background (PlantVillage `segmented` masks); backgrounds from TRAIN images or procedural
+      procedural_share: 0.4
+      then_corrupt: {type: gaussian_blur, severity: 2}         # a mild blur on top, as a hand-held photo would have
+  split:                                  # CALIBRATION half vs CHECK half
+    unit: source image id (the validation image path); dval row, hval row and clean row of one image always share a half
+    stratify: class
+    fraction_calibration: 0.5
+    seed: 0
+    method: per class, order images by sha1(f"{seed}:{path}") and give the first ceil(n/2) to the calibration half
+    file: results/splits/calibration_split.csv      # written at run time from the real validation list; its hash goes into the frozen plan
+  temperature:
+    fit_on: pooled CALIBRATION halves of dval and hval      # the choice
+    method: scalar T on the logits, minimise NLL with LBFGS over log T (start 0, max 200 iterations)
+    bounds: [0.05, 20.0]
+    per: (design, seed)                   # one T per trained model; ensembles use each member's own T
+    sensitivity_fits: [clean_id_val_only, dval_only, hval_only]   # reported, never used for the choice
+  ece:
+    bins: 15                              # equal width (headline)
+    adaptive_bins: 15                     # equal mass (also reported)
+  pipeline_order: [temperature, high_cost_bias, threshold]      # T first, then b, then tau (each fitted after the previous one)
+  selective:                              # "not sure"
+    scores: [max_softmax, entropy, margin, member_disagreement]  # disagreement only for ensembles
+    headline_score: max_softmax
+    rule: lowest threshold tau (answer if score >= tau) on the pooled CALIBRATION halves with accuracy on answered >= 0.98
+    fallback: if that accuracy is unreachable, the tau that gives coverage 0.80
+    coverages_for_selective_ece: [1.0, 0.9, 0.8, 0.7]
+    report_always: coverage next to every selective number; strict metrics (abstention = miss) are the headline
+  high_cost_adjustment:
+    classes_from: configs/baseline.yaml eval.high_cost_classes     # unchanged list; absent names are ignored with a warning, as before
+    grid_b: [0, 0.25, 0.5, 1.0, 1.5, 2.0]  # added to the log-probability (logit after T) of every high-cost class
+    rule: pick b maximising high-cost recall on the pooled CALIBRATION halves subject to macro F1 dropping by at most 0.005 versus b = 0; ties -> smaller b
+    report: high-cost recall, macro F1 and false-alarm rate on the CHECK halves and clean ID-test

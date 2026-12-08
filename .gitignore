@@ -5,3 +5,10 @@ __pycache__/
 # generated results are produced by real runs; commit only what you deliberately choose to
 results/*
 !results/.gitkeep
+phase4b_partial.zip
+phase4b_results.zip
+phase4c_partial.zip
+phase4c_results.zip
+# Phase 5: the demo bundle holds model weights; it is built on a machine that has the checkpoints and never committed
+demo_bundle/
+demo_bundle.zip

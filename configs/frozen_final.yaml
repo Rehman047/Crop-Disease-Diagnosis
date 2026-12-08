@@ -1,0 +1,257 @@
+frozen_plan:
+  alternatives:
+    best_fp32:
+      base: ENS_M
+      check_f1: 0.9752390908211376
+      int8: false
+      kind: ensemble
+      latency_ms: 74.95555877685547
+      members:
+      - r1a_photometric_image
+      - r1b_bgmix_image
+      - r2_bgmix_fused
+      name: ENS_M
+      params_m: 12.79892
+      tta_flip: false
+    best_fp32_single:
+      base: r2_bgmix_fused
+      check_f1: 0.9704455332337616
+      int8: false
+      kind: single
+      latency_ms: 27.414698282877605
+      members:
+      - r2_bgmix_fused
+      name: r2_bgmix_fused
+      params_m: 4.712088
+      tta_flip: false
+    best_int8:
+      base: ENS_S_r2_int8
+      check_f1: 0.9667711905400306
+      int8: true
+      kind: ensemble
+      latency_ms: 51.01870473225912
+      members:
+      - q2_int8_r2_bgmix_fused
+      name: ENS_S_r2_int8
+      params_m: 14.136264
+      tta_flip: false
+  ensemble_definitions:
+    ENS_M:
+      for_seeds:
+      - 42
+      - 123
+      - 456
+      members:
+      - r2_bgmix_fused@s
+      - r1a_photometric_image@s
+      - r1b_bgmix_image@s
+    ENS_S_r2:
+      members:
+      - r2_bgmix_fused@42
+      - r2_bgmix_fused@123
+      - r2_bgmix_fused@456
+    ENS_S_r2_int8:
+      conditional: true
+      members:
+      - q2_int8_r2_bgmix_fused@42
+      - q2_int8_r2_bgmix_fused@123
+      - q2_int8_r2_bgmix_fused@456
+  final:
+    base: ENS_M
+    check_f1: 0.9752390908211376
+    int8: false
+    kind: ensemble
+    latency_ms: 74.95555877685547
+    members:
+    - r1a_photometric_image
+    - r1b_bgmix_image
+    - r2_bgmix_fused
+    name: ENS_M
+    params_m: 12.79892
+    tta_flip: false
+  git_commit: 40d43d84d97fe20d6fc682c62f3407386541e827
+  hashes:
+    augment_strong.yaml: 4a7178a6a1d826195436a4925ba211fa52a4c3b6
+    calibration.yaml: f87c38efb3b9c56fa5b89f616a11b62c76f83a8e
+    calibration_split: 22809d4ddb6ba6181b6e1d465334373880be2603
+    final_design_json: 97199e20c5b9925bcb79ec1f087bbfc8c651f8fb
+    final_plan_rules.yaml: cda038058e6fa8d3fa6798dccddcbc32a6febd23
+    logits_inventory: 4dbc1ed83e606da6a4efe22c581a61ca0f228d7d
+    ood.yaml: 36fdefcf8d9224080eab1f885615ed4c92cbe284
+    operating_point.yaml: 224c1b7b9fd7a51d42a80ef5d616fdf5c83e4b9e
+    operating_point_v2.yaml: ae81a934ba1f72382a867adf93553ea5e22975f5
+    quantize_fix.yaml: 1dc9884253a426fcf67593b4575e0931b1f35f92
+    scoring.yaml: eec7b6aeaebd06a11398c45049384bf19db5d5e7
+    stress.yaml: 4499f99429c36863b487a0be52a3a100d1574595
+    stress_phrase_bank.yaml: 719d3b6a4c5a98bf74a9c45f2bf99521cea13269
+  high_cost_bias_b:
+    ENS_M#0: 1.0
+    ENS_M#1: 1.0
+    ENS_M#2: 1.0
+    ENS_S_r2_int8#0: 0.5
+    a0_image_only#0: 0.25
+    a0_image_only#1: 0.5
+    a0_image_only#2: 0.5
+    a1_image_text_full#0: 0.5
+    a1_image_text_full#1: 0.25
+    a1_image_text_full#2: 0.0
+    r2_bgmix_fused#0: 2.0
+    r2_bgmix_fused#1: 2.0
+    r2_bgmix_fused#2: 2.0
+  statement: Written before any PlantDoc scoring. Nothing in this file used PlantDoc.
+  temperatures:
+    a0_image_only@123: 1.53866
+    a0_image_only@42: 1.542763
+    a0_image_only@456: 1.599376
+    a1_image_text_full@123: 1.648428
+    a1_image_text_full@42: 1.417428
+    a1_image_text_full@456: 1.378982
+    e1_distill_mobilenet@123: 1.998587
+    e1_distill_mobilenet@42: 2.095745
+    e1_distill_mobilenet@456: 2.13697
+    q2_int8_a1_image_text_full@123: 1.186471
+    q2_int8_a1_image_text_full@42: 1.286987
+    q2_int8_a1_image_text_full@456: 1.217794
+    q2_int8_r2_bgmix_fused@123: 0.906424
+    q2_int8_r2_bgmix_fused@42: 0.851089
+    q2_int8_r2_bgmix_fused@456: 0.963703
+    r1a_photometric_image@123: 1.120543
+    r1a_photometric_image@42: 1.144041
+    r1a_photometric_image@456: 1.124251
+    r1b_bgmix_image@123: 1.048101
+    r1b_bgmix_image@42: 0.996734
+    r1b_bgmix_image@456: 1.104346
+    r2_bgmix_fused@123: 0.947401
+    r2_bgmix_fused@42: 0.860562
+    r2_bgmix_fused@456: 0.924779
+  thresholds_tau:
+    ENS_M#0#entropy:
+      rule: accuracy_target
+      tau: -2.917663
+    ENS_M#0#margin:
+      rule: accuracy_target
+      tau: 0.002127
+    ENS_M#0#max_softmax:
+      rule: accuracy_target
+      tau: 0.158802
+    ENS_M#0#member_disagreement:
+      rule: accuracy_target
+      tau: -0.813405
+    ENS_M#1#entropy:
+      rule: accuracy_target
+      tau: -1.851873
+    ENS_M#1#margin:
+      rule: accuracy_target
+      tau: 0.025187
+    ENS_M#1#max_softmax:
+      rule: accuracy_target
+      tau: 0.354306
+    ENS_M#1#member_disagreement:
+      rule: accuracy_target
+      tau: -0.535018
+    ENS_M#2#entropy:
+      rule: accuracy_target
+      tau: -1.429671
+    ENS_M#2#margin:
+      rule: accuracy_target
+      tau: 0.078504
+    ENS_M#2#max_softmax:
+      rule: accuracy_target
+      tau: 0.460245
+    ENS_M#2#member_disagreement:
+      rule: accuracy_target
+      tau: -0.456506
+    ENS_S_r2_int8#0#entropy:
+      rule: accuracy_target
+      tau: -1.117115
+    ENS_S_r2_int8#0#margin:
+      rule: accuracy_target
+      tau: 0.160303
+    ENS_S_r2_int8#0#max_softmax:
+      rule: accuracy_target
+      tau: 0.509617
+    ENS_S_r2_int8#0#member_disagreement:
+      rule: accuracy_target
+      tau: -0.280028
+    a0_image_only#0#entropy:
+      rule: accuracy_target
+      tau: -0.586698
+    a0_image_only#0#margin:
+      rule: accuracy_target
+      tau: 0.804247
+    a0_image_only#0#max_softmax:
+      rule: accuracy_target
+      tau: 0.869652
+    a0_image_only#1#entropy:
+      rule: accuracy_target
+      tau: -0.348555
+    a0_image_only#1#margin:
+      rule: accuracy_target
+      tau: 0.901556
+    a0_image_only#1#max_softmax:
+      rule: accuracy_target
+      tau: 0.932033
+    a0_image_only#2#entropy:
+      rule: accuracy_target
+      tau: -0.54715
+    a0_image_only#2#margin:
+      rule: accuracy_target
+      tau: 0.846488
+    a0_image_only#2#max_softmax:
+      rule: accuracy_target
+      tau: 0.886762
+    a1_image_text_full#0#entropy:
+      rule: accuracy_target
+      tau: -0.257992
+    a1_image_text_full#0#margin:
+      rule: accuracy_target
+      tau: 0.940546
+    a1_image_text_full#0#max_softmax:
+      rule: accuracy_target
+      tau: 0.958995
+    a1_image_text_full#1#entropy:
+      rule: accuracy_target
+      tau: -0.347225
+    a1_image_text_full#1#margin:
+      rule: accuracy_target
+      tau: 0.925523
+    a1_image_text_full#1#max_softmax:
+      rule: accuracy_target
+      tau: 0.941811
+    a1_image_text_full#2#entropy:
+      rule: accuracy_target
+      tau: -0.370948
+    a1_image_text_full#2#margin:
+      rule: accuracy_target
+      tau: 0.887503
+    a1_image_text_full#2#max_softmax:
+      rule: accuracy_target
+      tau: 0.929152
+    r2_bgmix_fused#0#entropy:
+      rule: accuracy_target
+      tau: -1.307668
+    r2_bgmix_fused#0#margin:
+      rule: accuracy_target
+      tau: 0.11937
+    r2_bgmix_fused#0#max_softmax:
+      rule: accuracy_target
+      tau: 0.480313
+    r2_bgmix_fused#1#entropy:
+      rule: accuracy_target
+      tau: -1.146607
+    r2_bgmix_fused#1#margin:
+      rule: accuracy_target
+      tau: 0.137665
+    r2_bgmix_fused#1#max_softmax:
+      rule: accuracy_target
+      tau: 0.518837
+    r2_bgmix_fused#2#entropy:
+      rule: accuracy_target
+      tau: -1.367463
+    r2_bgmix_fused#2#margin:
+      rule: accuracy_target
+      tau: 0.083592
+    r2_bgmix_fused#2#max_softmax:
+      rule: accuracy_target
+      tau: 0.432041
+  version: v3-final

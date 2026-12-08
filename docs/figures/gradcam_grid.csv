@@ -1,0 +1,4 @@
+design,seed,n,leaf_mass_mean,leaf_mass_std,images_without_mask,note
+a0_image_only,42,300,0.823757808804512,0.0819757645002023,0,"share of Grad-CAM mass inside the leaf (higher = looks at the leaf, lower = looks at the background)"
+r2_bgmix_fused,42,300,0.8613060441613197,0.07685633179410811,0,"share of Grad-CAM mass inside the leaf (higher = looks at the leaf, lower = looks at the background)"
+r1b_bgmix_image,42,300,0.8437494180599848,0.08247613676561288,0,"share of Grad-CAM mass inside the leaf (higher = looks at the leaf, lower = looks at the background)"

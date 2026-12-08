@@ -1,0 +1,35 @@
+# PRE-REGISTERED stress-test settings (Phase 4B). Registered 2026-12-06, before any Phase 4B number was produced.
+# Stress tests are REPORTING ONLY, on the clean ID-test set; nothing here selects, tunes or calibrates anything.
+# PlantDoc is never read.
+
+stress:
+  seed: 0
+  # Added 2026-12-06 in a second config commit, still before any Phase 4B number existed: compute limits.
+  test_subsample: {images: 1500, seed: 0, rule: "per class, first by sha1(seed:path), stratified"}
+  seeds: [42]                  # stress runs use the seed-42 member of each design (3 seeds x 60 conditions would cost hours)
+  severities: [1, 2, 3, 4, 5]
+  # Families already defined in configs/augment_strong.yaml (levels there): gaussian_blur, motion_blur, low_light, jpeg,
+  # occlusion, gaussian_noise, contrast_loss, color_shift. SEEN = used in A5 training; HELD-OUT = never used in training.
+  seen: [gaussian_blur, jpeg, low_light, occlusion, contrast_loss, rotation_zoom]     # rotation_zoom: A5 trains with rotation <= 30 deg and crop scale >= 0.35, so severities 4-5 exceed the training range
+  heldout: [motion_blur, gaussian_noise, color_shift, defocus, glare]
+  seen_by_model: {background_replacement: [r1b_bgmix_image, r2_bgmix_fused]}          # a0 / r1a / a1 never saw replaced backgrounds
+  families: [gaussian_blur, motion_blur, defocus, low_light, glare, jpeg, gaussian_noise, occlusion, contrast_loss, color_shift,
+             rotation_zoom, background_replacement, composite]
+  composite_pairs: [[gaussian_blur, low_light], [motion_blur, jpeg], [glare, occlusion], [low_light, gaussian_noise], [defocus, jpeg]]   # held-out if any member is held-out
+  # NEW operations (the old ones are untouched; defaults of src/corruptions.py are locked by a test)
+  extra_ops:
+    defocus:        {radius: [1.0, 2.0, 3.0, 5.0, 8.0]}                       # disc blur
+    glare:          {intensity: [0.2, 0.35, 0.5, 0.7, 0.9], radius_frac: [0.2, 0.25, 0.3, 0.4, 0.5], gamma: [0.9, 0.8, 0.7, 0.6, 0.5]}   # bright soft blob + brightening
+    rotation_zoom:  {angle: [5, 10, 20, 35, 50], zoom: [1.0, 1.1, 1.25, 1.5, 1.8]}   # rotate then centre-crop zoom
+    background_replacement: {blur_radius: [8.0, 6.0, 4.0, 2.0, 0.5], procedural_share: [1.0, 0.6, 0.4, 0.2, 0.0]}   # sharper, more natural backgrounds at higher severity
+  text:                                   # fused designs only; image-only designs are shown flat for reference
+    phrase_bank: configs/stress_phrase_bank.yaml       # NEW phrases, never used in training
+    conditions: [typos, slang, paraphrase, truncation, missing, empty, mismatched, contradictory, very_long]
+    typos: {p_per_word: [0.1, 0.2, 0.35, 0.5]}          # four severities
+    slang: {map: {leaves: lvs, leaf: lf, brown: brwn, yellow: yllw, small: sm, spots: spts, dark: drk, patches: pchs, white: wht, orange: orng, plant: plnt, young: yng}, p_per_word: [0.5, 1.0]}
+    truncation: {keep_words: [24, 16, 8, 4]}
+    missing: {p_symptom_missing: 1.0}                  # crop and stage words stay, the symptom phrase is gone
+    contradictory: {rule: the true symptom phrase followed by a phrase of a different condition of the same crop (else any crop)}
+    very_long: {filler_words: 60, rule: filler words placed BEFORE the note, so the symptom falls beyond max_tokens and is cut off}
+    mismatched_seed: 0
+  combined_worst_case: {image: [composite, 5], text: mismatched}

@@ -1,0 +1,16 @@
+# PRE-REGISTERED out-of-distribution test (Phase 4B). Registered 2026-12-06, before any Phase 4B number was produced.
+# Reporting only. PlantDoc and every external dataset are NOT used.
+ood:
+  seed: 0
+  in_distribution: clean ID-test           # treated as the POSITIVE class for AUROC / FPR@95TPR
+  near_ood:
+    source: the PlantVillage-only classes listed in results/class_dropped.csv (the models never saw these classes)
+    images_per_class: 100                   # first 100 per class by sha1(f"{seed}:{path}"); none of these images was ever trained on
+    deviation: the dropped classes have no train/val/test split (they were removed before splitting), so images are taken from the PlantVillage folders directly
+  far_ood:                                  # procedural, seeded
+    per_type: 200
+    types: [uniform_noise, solid_colour, gradient, checkerboard, blurred_blobs]
+  notes_for_fused_designs: each OOD image is paired with the note of a random ID-test image (seeded), because no real note exists
+  scores: [max_softmax, entropy, max_logit, energy]    # after the design's temperature
+  metrics: [auroc, fpr_at_95_tpr, fraction_rejected_at_own_tau]
+  honest_note: near-OOD classes are other diseases of crops that are partly in training; far-OOD is easy. This test does not show robustness to real field clutter.

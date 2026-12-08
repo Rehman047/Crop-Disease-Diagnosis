@@ -1,0 +1,2 @@
+# Extra packages for the Phase 5 demo only (the rest of requirements.txt is also needed).
+streamlit==1.68.0
